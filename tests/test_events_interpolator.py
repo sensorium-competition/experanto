@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from experanto.health import health_check
 from experanto.interpolators import EventInterpolator, Interpolator, SpikeInterpolator
 
 from .create_events_data import (
@@ -237,14 +238,15 @@ def test_stored_length_mismatch_raises(use_mem_mapped, change):
             Interpolator.create(str(EVENTS_ROOT))
 
 
-def test_unsorted_channel_raises():
+def test_health_check_finds_unsorted_channel():
     def swap_in_channel_one(flat):
         flat[[510, 511]] = flat[[511, 510]]
         return flat
 
     with create_events_data(modify_stored=swap_in_channel_one):
-        with pytest.raises(ValueError, match="channel 1 .* not sorted"):
-            Interpolator.create(str(EVENTS_ROOT))
+        Interpolator.create(str(EVENTS_ROOT)).close()  # loading does not scan
+        (problem,) = health_check(EVENTS_ROOT)
+        assert "channel 1" in problem and "not sorted" in problem
 
 
 def test_non_integer_offsets_raise():
@@ -307,20 +309,20 @@ def test_nan_in_channel_raises(use_mem_mapped):
         return flat
 
     with create_events_data(use_mem_mapped=use_mem_mapped, modify_stored=put_nan):
-        with pytest.raises(ValueError, match="channel 1 .* NaN"):
-            Interpolator.create(str(EVENTS_ROOT))
+        (problem,) = health_check(EVENTS_ROOT)
+        assert "channel 1" in problem and "NaN" in problem
 
 
-def test_unsorted_memmap_raises_without_cache():
-    """Validity does not depend on cache_data."""
-
+def test_health_check_reads_memmap_without_cache():
     def swap(flat):
         flat[[510, 511]] = flat[[511, 510]]
         return flat
 
-    with create_events_data(use_mem_mapped=True, modify_stored=swap):
-        with pytest.raises(ValueError, match="not sorted"):
-            Interpolator.create(str(EVENTS_ROOT), cache_data=False)
+    with events_data_and_interpolator(
+        data_kwargs={"use_mem_mapped": True, "modify_stored": swap}
+    ) as (_, interp):
+        assert isinstance(interp.events, np.memmap)
+        assert len(interp.health_check()) == 1
 
 
 def test_yaml_boolean_channel_names_raise(tmp_path):
@@ -363,8 +365,8 @@ def test_spikes_warn_where_earlier_versions_loaded(tmp_path):
     (tmp_path / "meta.yml").write_text(yaml.safe_dump(meta))
     with pytest.warns(UserWarning) as record:
         interp = Interpolator.create(str(tmp_path))
-    messages = " ".join(str(w.message) for w in record)
-    assert "starts at 0" in messages and "not sorted" in messages
+    assert "starts at 0" in " ".join(str(w.message) for w in record)
+    assert "not sorted" in interp.health_check()[0]
     assert interp.n_signals == 2
 
 
@@ -435,3 +437,47 @@ def test_alignment_changed_after_init_raises():
         interp.interpolation_align = "centre"
         with pytest.raises(ValueError, match="Unknown alignment"):
             interp.interpolate(np.array([1.0]))
+
+
+def test_health_check_on_a_session_folder(tmp_path):
+    """Problems name their folder, broken folders are reported, and folders
+    without a built-in interpolator are skipped."""
+    import shutil
+
+    import yaml
+
+    with create_events_data():
+        shutil.copytree(EVENTS_ROOT, tmp_path / "good_events")
+    with create_events_data(meta_overrides={"n_signals": 7}):
+        shutil.copytree(EVENTS_ROOT, tmp_path / "broken_events")
+    (tmp_path / "odor_trials").mkdir()
+    (tmp_path / "odor_trials" / "meta.yml").write_text(
+        yaml.safe_dump({"modality": "odor"})
+    )
+    (tmp_path / "notes").mkdir()
+
+    (problem,) = health_check(tmp_path)
+    assert "broken_events" in problem and "cannot be loaded" in problem
+    assert health_check(tmp_path / "good_events") == []
+
+
+def test_spike_warnings_point_at_the_caller(tmp_path):
+    import yaml
+
+    np.save(tmp_path / "spikes.npy", np.arange(5.0))
+    meta = {
+        "modality": "spikes",
+        "start_time": 0.0,
+        "end_time": 10.0,
+        "spike_indices": [0, 3],
+    }  # two extra spikes
+    (tmp_path / "meta.yml").write_text(yaml.safe_dump(meta))
+    with pytest.warns(UserWarning, match="holds 5 events") as record:
+        Interpolator.create(str(tmp_path))
+    assert record[0].filename == __file__
+
+
+def test_experanto_exports_health_check():
+    import experanto
+
+    assert experanto.health_check is health_check

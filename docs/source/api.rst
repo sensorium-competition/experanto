@@ -96,3 +96,12 @@ Filters
    :nosignatures:
 
    experanto.filters.common_filters.nan_filter
+
+Health check
+------------
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   experanto.health.health_check

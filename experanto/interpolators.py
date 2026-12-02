@@ -18,6 +18,14 @@ from scipy.ndimage import gaussian_filter1d
 
 from .intervals import TimeInterval
 
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _warn_from_caller(message: str, category: type[Warning] = UserWarning) -> None:
+    """Warn, attributing the warning to the first caller outside experanto."""
+    warnings.warn(message, category, skip_file_prefixes=(_PACKAGE_DIR,))
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -151,6 +159,17 @@ class Interpolator:
     def valid_times(self, times: np.ndarray) -> np.ndarray:
         assert self.valid_interval is not None
         return self.valid_interval.intersect(times)
+
+    def health_check(self) -> list[str]:
+        """Run checks too slow for every load, such as a pass over all data.
+
+        Returns
+        -------
+        list of str
+            One message per problem found, empty if none. The base class
+            checks nothing beyond what loading checks.
+        """
+        return []
 
     def close(self):
         ...
@@ -1053,9 +1072,13 @@ class EventInterpolator(Interpolator):
     The reader raises an error if the offsets are not integers, do not start
     at 0 or decrease, if the file holds a different number of events than the
     offsets give, if ``channel_names`` are not a list of unique strings or
-    integers, one per channel, or if a channel's times are not sorted or
-    contain NaN. Integer names are converted to strings. Names that YAML
-    reads as booleans (``on``, ``off``, ``yes``) must be quoted.
+    integers, one per channel. Integer names are converted to strings. Names
+    that YAML reads as booleans (``on``, ``off``, ``yes``) must be quoted.
+
+    Whether each channel's times are sorted and free of NaN needs a pass over
+    all events, so loading does not check it. Run ``health_check`` (or
+    ``experanto.health_check`` on the session folder) once after writing the
+    data. Unsorted times give wrong counts without an error.
 
     Parameters
     ----------
@@ -1238,17 +1261,6 @@ class EventInterpolator(Interpolator):
                 )
             self._check_length(len(self.events), filename)
 
-        # Checked for memory-mapped files too, at the cost of one pass over the
-        # file, so that a folder is valid or not regardless of cache_data.
-        if len(self.events) > 0:
-            channel = _first_unsorted_channel(self.events, self.offsets)
-            if channel >= 0:
-                self._problem(
-                    f"The times of channel {channel} in {filename} are not "
-                    "sorted or contain NaN.",
-                    consequence="Its event counts will be wrong.",
-                )
-
     def _check_length(self, n_stored: int, filename: str) -> None:
         """Compare the number of stored events with the end of the offsets.
 
@@ -1279,7 +1291,28 @@ class EventInterpolator(Interpolator):
         message = f"{self.root_folder}: {message}"
         if self.strict:
             raise ValueError(message)
-        warnings.warn(f"{message} {consequence}".strip(), UserWarning, stacklevel=2)
+        _warn_from_caller(f"{message} {consequence}".strip())
+
+    def health_check(self) -> list[str]:
+        """Check that every channel's times are sorted and free of NaN.
+
+        Reads all events once, memory-mapped files included.
+
+        Returns
+        -------
+        list of str
+            One message per problem found, empty if none.
+        """
+        if len(self.events) == 0:
+            return []
+        channel = _first_unsorted_channel(self.events, self.offsets)
+        if channel < 0:
+            return []
+        return [
+            f"{self.root_folder}: the times of channel {channel} in "
+            f"{self.dat_path.name} are not sorted or contain NaN, so its event "
+            "counts are wrong."
+        ]
 
     def _channel_index(self, channel: int | str) -> int:
         if isinstance(channel, str):
@@ -1433,11 +1466,11 @@ class SpikeInterpolator(EventInterpolator):
     loaded as they were then, and every check that would reject such a folder
     gives a warning here instead of an error: offsets that are not whole
     numbers, are negative, do not start at 0 or decrease, malformed
-    ``channel_names``
-    (ignored), a ``spikes.npy`` with more or fewer spikes than
-    ``spike_indices[-1]``, and unsorted or NaN spike times. Offsets that are
-    missing or not numbers raise, as do memory-mapped files shorter
-    than ``spike_indices[-1]``, which earlier versions could not load either.
+    ``channel_names`` (ignored), and a ``spikes.npy`` with more or fewer
+    spikes than ``spike_indices[-1]``. Offsets that are missing or not numbers
+    raise, as do memory-mapped files shorter than ``spike_indices[-1]``,
+    which earlier versions could not load either. ``health_check`` reports
+    unsorted or NaN spike times.
 
     Attributes
     ----------
