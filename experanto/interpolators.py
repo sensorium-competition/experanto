@@ -999,16 +999,18 @@ def _fast_count_events(all_events, offsets, window_starts, window_ends, out_coun
 _fast_count_spikes = _fast_count_events
 
 
-@njit
+@njit(cache=True)
 def _first_unsorted_channel(all_events, offsets):
     """Return the first channel whose times are NaN or decrease, or -1.
 
     Reads the array once without allocating, so it also works on large
-    memory-mapped files.
+    memory-mapped files. Offsets past the end of the array are clipped, and a
+    channel whose offsets decrease is empty.
     """
+    n = len(all_events)
     for i in range(len(offsets) - 1):
         previous = -np.inf
-        for k in range(offsets[i], offsets[i + 1]):
+        for k in range(min(offsets[i], n), min(offsets[i + 1], n)):
             t = all_events[k]
             if t != t or t < previous:  # t != t is True only for NaN
                 return i
@@ -1100,8 +1102,8 @@ class EventInterpolator(Interpolator):
     offsets_key = "channel_offsets"
     outputs = ("count", "binary")
     # Whether malformed metadata or data raise (True) or only warn (False),
-    # applied through _problem. SpikeInterpolator warns, as its earlier version
-    # loaded such folders. Too few stored events always raise.
+    # applied through _problem. SpikeInterpolator warns and loads the data as
+    # its earlier version did, since that version accepted such folders.
     strict = True
 
     def __init__(
@@ -1220,13 +1222,10 @@ class EventInterpolator(Interpolator):
         else:
             self.events = np.load(self.dat_path)
             self._check_length(len(self.events), filename)
-            if len(self.events) > n_events:
-                # copy, so the extra events do not stay in memory
-                self.events = self.events[:n_events].copy()
 
         # Checked for memory-mapped files too, at the cost of one pass over the
         # file, so that a folder is valid or not regardless of cache_data.
-        if n_events > 0 and np.all(np.diff(self.offsets) >= 0):
+        if len(self.events) > 0:
             channel = _first_unsorted_channel(self.events, self.offsets)
             if channel >= 0:
                 self._problem(
@@ -1238,8 +1237,9 @@ class EventInterpolator(Interpolator):
     def _check_length(self, n_stored: int, filename: str) -> None:
         """Compare the number of stored events with the end of the offsets.
 
-        Fewer stored events than the offsets claim always raises. More stored
-        events raise when ``strict`` is set and give a warning otherwise.
+        A mismatch raises when ``strict`` is set and gives a warning otherwise.
+        A memory-mapped file always needs at least ``offsets[-1]`` events,
+        since it cannot be mapped otherwise.
         """
         n_events = int(self.offsets[-1])
         if n_stored == n_events:
@@ -1248,15 +1248,23 @@ class EventInterpolator(Interpolator):
             f"{filename} holds {n_stored} events, but "
             f"'{self.offsets_key}' ends at {n_events}."
         )
-        if n_stored < n_events:
+        if n_stored < n_events and self.is_mem_mapped:
             raise ValueError(message)
-        self._problem(message, consequence="Ignoring the extra events.")
+        self._problem(
+            message,
+            consequence=(
+                "Ignoring the extra events."
+                if n_stored > n_events
+                else "Channels past the end of the file are cut short."
+            ),
+        )
 
     def _problem(self, message: str, consequence: str = "") -> None:
         """Raise a ValueError if ``strict``, else warn and carry on."""
+        message = f"{self.root_folder}: {message}"
         if self.strict:
             raise ValueError(message)
-        warnings.warn(f"{message} {consequence}".strip(), UserWarning, stacklevel=3)
+        warnings.warn(f"{message} {consequence}".strip(), UserWarning, stacklevel=2)
 
     def _channel_index(self, channel: int | str) -> int:
         if isinstance(channel, str):
@@ -1402,13 +1410,14 @@ class SpikeInterpolator(EventInterpolator):
     ``is_mem_mapped`` and ``dtype``. See EventInterpolator for the parameters
     and the meaning of each field.
 
-    To keep reading folders that earlier versions accepted, every check that
-    would reject such a folder gives a warning here instead of an error:
-    offsets that are not integers, do not start at 0 or decrease, malformed
-    ``channel_names`` (ignored), extra events after ``spike_indices[-1]``
-    (ignored), and unsorted or NaN spike times. Fewer stored spikes than
-    ``spike_indices[-1]`` still raise, since earlier versions read past the
-    end of the array.
+    To keep reading folders that earlier versions accepted, the data are
+    loaded as they were then, and every check that would reject such a folder
+    gives a warning here instead of an error: offsets that are not whole
+    numbers, do not start at 0 or decrease, malformed ``channel_names``
+    (ignored), a ``spikes.npy`` with more or fewer spikes than
+    ``spike_indices[-1]``, and unsorted or NaN spike times. Offsets that are
+    missing, negative or not numbers raise, as do memory-mapped files shorter
+    than ``spike_indices[-1]``, which earlier versions could not load either.
 
     Attributes
     ----------
@@ -1420,11 +1429,21 @@ class SpikeInterpolator(EventInterpolator):
     offsets_key = "spike_indices"
     strict = False
 
+    # Attribute names of earlier versions, kept assignable
+
     @property
     def spikes(self) -> np.ndarray:
         return self.events
 
+    @spikes.setter
+    def spikes(self, value: np.ndarray) -> None:
+        self.events = value
+
     @property
     def indices(self) -> np.ndarray:
-        """The neuron offsets, the attribute's name in earlier versions."""
+        """The neuron offsets."""
         return self.offsets
+
+    @indices.setter
+    def indices(self, value: np.ndarray) -> None:
+        self.offsets = value

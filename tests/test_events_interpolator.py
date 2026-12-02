@@ -297,7 +297,7 @@ def test_spikes_stays_lenient_on_names_and_extra_events(tmp_path):
         interp = Interpolator.create(str(tmp_path))
     assert len(record) == 2
     assert interp.channel_names is None
-    assert len(interp.spikes) == 20
+    assert interp.indices[-1] == 20  # the extra events are never read
 
 
 @pytest.mark.parametrize("use_mem_mapped", [False, True])
@@ -367,3 +367,34 @@ def test_spikes_warn_where_earlier_versions_loaded(tmp_path):
     messages = " ".join(str(w.message) for w in record)
     assert "starts at 0" in messages and "not sorted" in messages
     assert interp.n_signals == 2
+
+
+def test_spikes_keep_loading_like_earlier_versions(tmp_path):
+    """A short spikes.npy and decreasing offsets warn, and no spike is dropped."""
+    import yaml
+
+    np.save(tmp_path / "spikes.npy", np.arange(10.0))
+    meta = {
+        "modality": "spikes",
+        "start_time": 0.0,
+        "end_time": 20.0,
+        "spike_indices": [0, 8, 6, 12],  # decreasing, and past the end
+    }
+    (tmp_path / "meta.yml").write_text(yaml.safe_dump(meta))
+    with pytest.warns(UserWarning) as record:
+        interp = Interpolator.create(
+            str(tmp_path), interpolation_window=100.0, interpolation_align="left"
+        )
+    messages = " ".join(str(w.message) for w in record)
+    assert "non-decreasing" in messages and "holds 10 events" in messages
+    assert len(interp.spikes) == 10
+    # neuron 0 keeps all 8 spikes, neuron 1 is empty, neuron 2 is cut at 10
+    np.testing.assert_array_equal(interp.interpolate(np.array([0.0]))[0], [8, 0, 4])
+
+
+def test_spike_attributes_stay_assignable():
+    with spikes_data_and_interpolator(data_kwargs={"n_neurons": 2}) as (_, interp):
+        interp.spikes = np.asarray(interp.spikes)
+        assert interp.events is interp.spikes
+        interp.indices = interp.indices.copy()
+        assert interp.offsets is interp.indices
