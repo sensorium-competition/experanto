@@ -330,7 +330,7 @@ def test_yaml_boolean_channel_names_raise(tmp_path):
         "channel_offsets: [0, 1, 2]\nchannel_names: [on, off]\n"
     )
     np.save(tmp_path / "events.npy", np.array([1.0, 2.0]))
-    with pytest.raises(ValueError, match="Quote names"):
+    with pytest.raises(ValueError, match="Quote"):
         Interpolator.create(str(tmp_path))
 
 
@@ -340,7 +340,6 @@ def test_yaml_boolean_channel_names_raise(tmp_path):
         ({"channel_names": "abc"}, "must be a list"),
         ({"channel_offsets": [0, 500, None, 1500]}, "list of integers"),
         ({"channel_offsets": [0, "500", 1000, 1500]}, "list of integers"),
-        ({"channel_offsets": [0, -5, 1000, 1500]}, "list of integers"),
     ],
 )
 def test_malformed_meta_gives_clear_message(overrides, match):
@@ -398,3 +397,41 @@ def test_spike_attributes_stay_assignable():
         assert interp.events is interp.spikes
         interp.indices = interp.indices.copy()
         assert interp.offsets is interp.indices
+
+
+def test_negative_offsets_raise_for_events():
+    with create_events_data(meta_overrides={"channel_offsets": [0, -5, 1000, 1500]}):
+        with pytest.raises(ValueError, match="list of integers"):
+            Interpolator.create(str(EVENTS_ROOT))
+
+
+def test_integer_channel_names_become_strings():
+    with events_data_and_interpolator(
+        data_kwargs={"channel_names": [101, 102, 205]}
+    ) as (gt, interp):
+        assert interp.channel_names == ["101", "102", "205"]
+        assert len(interp.events_between(0.0, 100.0, ["205"])[0]) == len(gt[2])
+
+
+def test_two_dimensional_events_file_raises():
+    def as_column(flat):
+        return flat[:, None]
+
+    with create_events_data(modify_stored=as_column):
+        with pytest.raises(ValueError, match="1-D"):
+            Interpolator.create(str(EVENTS_ROOT))
+
+
+def test_memmap_with_trailing_bytes_raises():
+    with create_events_data(use_mem_mapped=True):
+        with open(EVENTS_ROOT / "events.mem", "ab") as f:
+            f.write(b"xx")
+        with pytest.raises(ValueError, match="not a multiple"):
+            Interpolator.create(str(EVENTS_ROOT))
+
+
+def test_alignment_changed_after_init_raises():
+    with events_data_and_interpolator() as (_, interp):
+        interp.interpolation_align = "centre"
+        with pytest.raises(ValueError, match="Unknown alignment"):
+            interp.interpolate(np.array([1.0]))

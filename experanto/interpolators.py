@@ -999,7 +999,7 @@ def _fast_count_events(all_events, offsets, window_starts, window_ends, out_coun
 _fast_count_spikes = _fast_count_events
 
 
-@njit(cache=True)
+@njit
 def _first_unsorted_channel(all_events, offsets):
     """Return the first channel whose times are NaN or decrease, or -1.
 
@@ -1052,10 +1052,10 @@ class EventInterpolator(Interpolator):
 
     The reader raises an error if the offsets are not integers, do not start
     at 0 or decrease, if the file holds a different number of events than the
-    offsets give, if ``channel_names`` are not a list of unique strings, one
-    per channel, or if a channel's times are not sorted or contain NaN. Names
-    that YAML reads as booleans or numbers (``on``, ``off``, ``yes``, ``1``)
-    must be quoted.
+    offsets give, if ``channel_names`` are not a list of unique strings or
+    integers, one per channel, or if a channel's times are not sorted or
+    contain NaN. Integer names are converted to strings. Names that YAML
+    reads as booleans (``on``, ``off``, ``yes``) must be quoted.
 
     Parameters
     ----------
@@ -1156,13 +1156,13 @@ class EventInterpolator(Interpolator):
             or len(offsets_raw) < 1
             or offsets_raw.dtype.kind not in "iuf"
             or not np.all(np.isfinite(offsets_raw))
-            or np.any(offsets_raw < 0)
         ):
             raise ValueError(expected)
         # Ensure offsets are typed correctly for Numba
         self.offsets = offsets_raw.astype(np.int64)
         if (
             not np.all(offsets_raw == self.offsets)
+            or np.any(self.offsets < 0)
             or self.offsets[0] != 0
             or np.any(np.diff(self.offsets) < 0)
         ):
@@ -1180,10 +1180,13 @@ class EventInterpolator(Interpolator):
             problem = None
             if not isinstance(self.channel_names, (list, tuple)):
                 problem = "meta['channel_names'] must be a list."
-            elif not all(isinstance(name, str) for name in self.channel_names):
+            elif not all(
+                isinstance(name, (str, int)) and not isinstance(name, bool)
+                for name in self.channel_names
+            ):
                 problem = (
-                    "meta['channel_names'] must all be strings. Quote names that "
-                    "YAML reads as booleans or numbers, such as 'on' or 'off'."
+                    "meta['channel_names'] must be strings or integers. Quote "
+                    "names that YAML reads as booleans, such as 'on' or 'off'."
                 )
             elif len(self.channel_names) != self.n_signals:
                 problem = (
@@ -1196,7 +1199,8 @@ class EventInterpolator(Interpolator):
                 self._problem(problem, consequence="Ignoring channel_names.")
                 self.channel_names = None
             else:
-                self.channel_names = list(self.channel_names)
+                # integer names such as unit ids are looked up as strings
+                self.channel_names = [str(name) for name in self.channel_names]
 
         filename = (
             f"{self.data_name}.mem" if self.is_mem_mapped else f"{self.data_name}.npy"
@@ -1208,7 +1212,14 @@ class EventInterpolator(Interpolator):
         # and to avoid dtype issues with memmap.
         if self.is_mem_mapped:
             dtype = np.dtype(meta.get("dtype", "float64"))
-            n_stored = self.dat_path.stat().st_size // dtype.itemsize
+            n_bytes = self.dat_path.stat().st_size
+            if n_bytes % dtype.itemsize:
+                self._problem(
+                    f"{filename} has {n_bytes} bytes, not a multiple of the "
+                    f"{dtype.itemsize} bytes of {dtype}.",
+                    consequence="Ignoring the trailing bytes.",
+                )
+            n_stored = n_bytes // dtype.itemsize
             self._check_length(n_stored, filename)
             if n_events == 0:
                 # np.memmap cannot map an empty file
@@ -1221,6 +1232,10 @@ class EventInterpolator(Interpolator):
                     self.events = np.array(self.events)
         else:
             self.events = np.load(self.dat_path)
+            if self.events.ndim != 1:
+                raise ValueError(
+                    f"{filename} must be a 1-D array, not of shape {self.events.shape}."
+                )
             self._check_length(len(self.events), filename)
 
         # Checked for memory-mapped files too, at the cost of one pass over the
@@ -1358,9 +1373,13 @@ class EventInterpolator(Interpolator):
         elif self.interpolation_align == "left":
             starts = valid_times
             ends = valid_times + self.interpolation_window
-        else:  # "right", validated in __init__
+        elif self.interpolation_align == "right":
             starts = valid_times - self.interpolation_window
             ends = valid_times
+        else:  # changed after __init__ checked it
+            raise ValueError(
+                f"Unknown alignment mode: {self.interpolation_align}, should be 'center', 'left' or 'right'"
+            )
 
         # 3. Prepare Output
         # valid_size refers to the number of valid timestamps you are querying at once.
@@ -1413,10 +1432,11 @@ class SpikeInterpolator(EventInterpolator):
     To keep reading folders that earlier versions accepted, the data are
     loaded as they were then, and every check that would reject such a folder
     gives a warning here instead of an error: offsets that are not whole
-    numbers, do not start at 0 or decrease, malformed ``channel_names``
+    numbers, are negative, do not start at 0 or decrease, malformed
+    ``channel_names``
     (ignored), a ``spikes.npy`` with more or fewer spikes than
     ``spike_indices[-1]``, and unsorted or NaN spike times. Offsets that are
-    missing, negative or not numbers raise, as do memory-mapped files shorter
+    missing or not numbers raise, as do memory-mapped files shorter
     than ``spike_indices[-1]``, which earlier versions could not load either.
 
     Attributes
