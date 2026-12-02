@@ -298,3 +298,72 @@ def test_spikes_stays_lenient_on_names_and_extra_events(tmp_path):
     assert len(record) == 2
     assert interp.channel_names is None
     assert len(interp.spikes) == 20
+
+
+@pytest.mark.parametrize("use_mem_mapped", [False, True])
+def test_nan_in_channel_raises(use_mem_mapped):
+    def put_nan(flat):
+        flat[505] = np.nan
+        return flat
+
+    with create_events_data(use_mem_mapped=use_mem_mapped, modify_stored=put_nan):
+        with pytest.raises(ValueError, match="channel 1 .* NaN"):
+            Interpolator.create(str(EVENTS_ROOT))
+
+
+def test_unsorted_memmap_raises_without_cache():
+    """Validity does not depend on cache_data."""
+
+    def swap(flat):
+        flat[[510, 511]] = flat[[511, 510]]
+        return flat
+
+    with create_events_data(use_mem_mapped=True, modify_stored=swap):
+        with pytest.raises(ValueError, match="not sorted"):
+            Interpolator.create(str(EVENTS_ROOT), cache_data=False)
+
+
+def test_yaml_boolean_channel_names_raise(tmp_path):
+    """Unquoted on/off become booleans in YAML and must not turn into 'True'."""
+    (tmp_path / "meta.yml").write_text(
+        "modality: events\nstart_time: 0.0\nend_time: 10.0\n"
+        "channel_offsets: [0, 1, 2]\nchannel_names: [on, off]\n"
+    )
+    np.save(tmp_path / "events.npy", np.array([1.0, 2.0]))
+    with pytest.raises(ValueError, match="Quote names"):
+        Interpolator.create(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "overrides, match",
+    [
+        ({"channel_names": "abc"}, "must be a list"),
+        ({"channel_offsets": [0, 500, None, 1500]}, "list of integers"),
+        ({"channel_offsets": [0, "500", 1000, 1500]}, "list of integers"),
+        ({"channel_offsets": [0, -5, 1000, 1500]}, "list of integers"),
+    ],
+)
+def test_malformed_meta_gives_clear_message(overrides, match):
+    with create_events_data(meta_overrides=overrides):
+        with pytest.raises(ValueError, match=match):
+            Interpolator.create(str(EVENTS_ROOT))
+
+
+def test_spikes_warn_where_earlier_versions_loaded(tmp_path):
+    """Unsorted spikes and offsets that skip leading spikes loaded before."""
+    import yaml
+
+    spikes = np.array([9.0, 1.0, 3.0, 4.0, 2.0])  # neuron 1 unsorted
+    np.save(tmp_path / "spikes.npy", spikes)
+    meta = {
+        "modality": "spikes",
+        "start_time": 0.0,
+        "end_time": 10.0,
+        "spike_indices": [1, 3, 5],  # skips the first spike
+    }
+    (tmp_path / "meta.yml").write_text(yaml.safe_dump(meta))
+    with pytest.warns(UserWarning) as record:
+        interp = Interpolator.create(str(tmp_path))
+    messages = " ".join(str(w.message) for w in record)
+    assert "starts at 0" in messages and "not sorted" in messages
+    assert interp.n_signals == 2
