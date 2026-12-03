@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Load neuroscience experiments and sample every recording at the same time points.</b>
+  <b>Flexibly query neuroscience experiments for model training.</b>
 </p>
 
 <p align="center">
