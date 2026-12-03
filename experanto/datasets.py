@@ -388,7 +388,7 @@ class ChunkDataset(Dataset):
                 transform_list: list[Any] = []
 
                 for v in self.modality_config.screen.transforms.values():  # type: ignore[union-attr]
-                    if isinstance(v, dict):  # config dict
+                    if isinstance(v, (dict, DictConfig)):  # config dict
                         module = instantiate(v)
                         if isinstance(module, torch.nn.Module):
                             transform_list.append(module)
