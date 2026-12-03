@@ -1471,11 +1471,6 @@ class SpikeInterpolator(EventInterpolator):
     raise, as do memory-mapped files shorter than ``spike_indices[-1]``,
     which earlier versions could not load either. ``health_check`` reports
     unsorted or NaN spike times.
-
-    Attributes
-    ----------
-    spikes : numpy.ndarray or numpy.memmap
-        The flat array of spike times (the same array as ``events``).
     """
 
     data_name = "spikes"
@@ -1486,6 +1481,7 @@ class SpikeInterpolator(EventInterpolator):
 
     @property
     def spikes(self) -> np.ndarray:
+        """The flat array of spike times (the same array as ``events``)."""
         return self.events
 
     @spikes.setter
