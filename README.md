@@ -1,20 +1,32 @@
-# Experanto
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/source/_static/logo/experanto-logo-dark.svg">
+    <img alt="experanto" src="docs/source/_static/logo/experanto-logo-light.svg" width="420">
+  </picture>
+</p>
 
-Experanto is a Python package designed for interpolating recordings and stimuli in neuroscience experiments. It enables users to load single or multiple experiments and create efficient dataloaders for machine learning applications.
+<p align="center">
+  <b>Flexibly query neuroscience experiments for model training.</b>
+</p>
+
+<p align="center">
+  <a href="https://experanto.readthedocs.io/"><img alt="Docs" src="https://readthedocs.org/projects/experanto/badge/?version=latest"></a>
+  <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-14202b">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-ff1493"></a>
+</p>
+
+Experanto is a Python package for interpolating recordings and stimuli in neuroscience experiments. It loads single or multiple experiments and builds efficient dataloaders for machine learning.
 
 > [!IMPORTANT]
-> If you're interested in contributing or looking for a **Google Summer of Code** project, we discuss ideas and planned features in this [ideas thread](https://github.com/sensorium-competition/experanto/discussions/101) — please share your thoughts there before opening a PR.
+> If you're interested in contributing or looking for a **Google Summer of Code** project, we discuss ideas and planned features in this [ideas thread](https://github.com/sensorium-competition/experanto/discussions/101). Please share your thoughts there before opening a PR.
 
 ## Features
 
-- **Unified Experiment Interface**: Load and query multi-modal neuroscience data (neural responses, eye tracking, treadmill, visual stimuli) through a single `Experiment` class
-- **Flexible Interpolation**: Interpolate data at arbitrary time points with support for linear and nearest-neighbor methods
-- **Multi-Session Support**: Combine data from multiple recording sessions into a single dataloader
-- **Configurable Preprocessing**: YAML-based configuration for sampling rates, normalization, transforms, and filtering
-- **PyTorch Integration**: Native PyTorch `Dataset` and `DataLoader` implementations optimized for training
-
-## Docs
-[![Docs](https://readthedocs.org/projects/experanto/badge/?version=latest)](https://experanto.readthedocs.io/)
+- Load and query multi-modal data (neural responses, eye tracking, treadmill, visual stimuli) through a single `Experiment` class.
+- Interpolate any modality at arbitrary time points, with linear or nearest-neighbor interpolation.
+- Combine recording sessions into a single dataloader.
+- Configure sampling rates, normalization, transforms and filtering in YAML.
+- Train with native PyTorch `Dataset` and `DataLoader` implementations.
 
 ## Installation
 

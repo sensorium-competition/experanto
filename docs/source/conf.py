@@ -102,4 +102,8 @@ intersphinx_mapping = {
 
 html_theme = "sphinx_rtd_theme"
 html_static_path = ["_static"]
+html_css_files = ["css/custom.css"]
+html_logo = "_static/logo/experanto-logo-dark.svg"
+html_favicon = "_static/logo/experanto-mark-light.svg"
+html_theme_options = {"logo_only": True}
 add_module_names = False
