@@ -42,6 +42,16 @@ All sources are in the `docs/` folder. To build locally:
 
 3. Open `docs/build/html/index.html` in your browser.
 
+## Branches and Releases
+
+Experanto follows the [Gitflow workflow](https://www.atlassian.com/git/tutorials/comparing-workflows/gitflow-workflow). Development happens on `develop`, the default branch. `main` holds released code and changes only through release and hotfix merges. Every merge into `main` is tagged with its version (`v0.1.0`, `v0.2.0`, ...).
+
+- For a feature or a fix, branch off `develop` and open the PR against `develop`. Merging needs one approving review.
+- For a release, a maintainer branches `release/x.y.z` off `develop`, sets the version in `pyproject.toml`, and opens a PR against `main`. Merging needs two approving reviews. The maintainer then tags the merge commit `vx.y.z` and merges `main` back into `develop` through a PR.
+- An urgent fix for released code goes on a `hotfix/x.y.z` branch off `main`. It is merged into `main` like a release, tagged, and then merged into `develop`.
+
+Release and hotfix PRs are merged with a merge commit, not squashed, so that `main` and `develop` keep a shared history.
+
 ## Pull Requests
 
 Before submitting a PR, please open an issue to discuss your proposed change. PRs that merely reorganize or copy existing code without clear motivation, or that don't align with the project's direction, will be closed without review. Maintainer time is limited — please use it respectfully.
