@@ -2,11 +2,12 @@ import numpy as np
 import pytest
 
 from experanto.interpolators import (
+    Interpolator,
     PhaseShiftedSequenceInterpolator,
     SequenceInterpolator,
 )
 
-from .create_sequence_data import sequence_data_and_interpolator
+from .create_sequence_data import SEQUENCE_ROOT, sequence_data_and_interpolator
 
 DEFAULT_SEQUENCE_LENGTH = 10
 
@@ -14,7 +15,7 @@ DEFAULT_SEQUENCE_LENGTH = 10
 @pytest.mark.parametrize("n_signals", [0, 1, 10, 50])
 @pytest.mark.parametrize("sampling_rate", [3.0, 10.0, 100.0])
 @pytest.mark.parametrize("use_mem_mapped", [False, True])
-def test_nearest_neighbor_interpolation(n_signals, sampling_rate, use_mem_mapped):
+def test_previous_neighbor_interpolation(n_signals, sampling_rate, use_mem_mapped):
     with sequence_data_and_interpolator(
         data_kwargs={
             "n_signals": n_signals,
@@ -37,7 +38,7 @@ def test_nearest_neighbor_interpolation(n_signals, sampling_rate, use_mem_mapped
         assert times.shape == valid.shape, "All samples should be valid"
         assert (
             interp == data[:DEFAULT_SEQUENCE_LENGTH]
-        ).all(), "Nearest neighbor interpolation does not match expected data"
+        ).all(), "Previous neighbor interpolation does not match expected data"
         assert valid.shape == (
             DEFAULT_SEQUENCE_LENGTH,
         ), f"Expected valid.shape == ({DEFAULT_SEQUENCE_LENGTH},), got {valid.shape}"
@@ -49,7 +50,7 @@ def test_nearest_neighbor_interpolation(n_signals, sampling_rate, use_mem_mapped
 
 @pytest.mark.parametrize("n_signals", [0, 1, 10, 50])
 @pytest.mark.parametrize("keep_nans", [False, True])
-def test_nearest_neighbor_interpolation_handles_nans(n_signals, keep_nans):
+def test_previous_neighbor_interpolation_handles_nans(n_signals, keep_nans):
     with sequence_data_and_interpolator(
         data_kwargs={
             "n_signals": n_signals,
@@ -71,7 +72,7 @@ def test_nearest_neighbor_interpolation_handles_nans(n_signals, keep_nans):
         assert times.shape == valid.shape, "All samples should be valid"
         assert np.array_equal(
             interp, data[:DEFAULT_SEQUENCE_LENGTH], equal_nan=True
-        ), "Nearest neighbor interpolation does not match expected data"
+        ), "Previous neighbor interpolation does not match expected data"
         assert valid.shape == (
             DEFAULT_SEQUENCE_LENGTH,
         ), f"Expected valid.shape == ({DEFAULT_SEQUENCE_LENGTH},), got {valid.shape}"
@@ -83,7 +84,7 @@ def test_nearest_neighbor_interpolation_handles_nans(n_signals, keep_nans):
 
 @pytest.mark.parametrize("n_signals", [0, 1, 10, 50])
 @pytest.mark.parametrize("sampling_rate", [3.0, 10.0, 100.0])
-def test_nearest_neighbor_interpolation_with_inbetween_times(n_signals, sampling_rate):
+def test_previous_neighbor_interpolation_with_inbetween_times(n_signals, sampling_rate):
     with sequence_data_and_interpolator(
         data_kwargs={
             "n_signals": n_signals,
@@ -104,7 +105,7 @@ def test_nearest_neighbor_interpolation_with_inbetween_times(n_signals, sampling
         assert times.shape == valid.shape, "All samples should be valid"
         assert (
             interp == data[:DEFAULT_SEQUENCE_LENGTH]
-        ).all(), "Nearest neighbor interpolation does not match expected data"
+        ).all(), "Previous neighbor interpolation does not match expected data"
 
         # timestamps multiplied by 1.2 should be floored to the next timestamp
         times = timestamps[:DEFAULT_SEQUENCE_LENGTH] + 1.2 * delta_t
@@ -112,13 +113,13 @@ def test_nearest_neighbor_interpolation_with_inbetween_times(n_signals, sampling
         assert times.shape == valid.shape, "All samples should be valid"
         assert (
             interp == data[1 : DEFAULT_SEQUENCE_LENGTH + 1]
-        ).all(), "Nearest neighbor interpolation does not match expected data"
+        ).all(), "Previous neighbor interpolation does not match expected data"
 
 
 @pytest.mark.parametrize("n_signals", [0, 1, 10, 50])
 @pytest.mark.parametrize("sampling_rate", [3.0, 10.0, 100.0])
 @pytest.mark.parametrize("use_mem_mapped", [False, True])
-def test_nearest_neighbor_interpolation_with_phase_shifts(
+def test_previous_neighbor_interpolation_with_phase_shifts(
     n_signals, sampling_rate, use_mem_mapped
 ):
     with sequence_data_and_interpolator(
@@ -142,7 +143,7 @@ def test_nearest_neighbor_interpolation_with_phase_shifts(
         assert times.shape == valid.shape, "All samples should be valid"
         assert (
             interp == data[0:DEFAULT_SEQUENCE_LENGTH]
-        ).all(), "Nearest neighbor interpolation does not match expected data"
+        ).all(), "Previous neighbor interpolation does not match expected data"
         assert valid.shape == (
             DEFAULT_SEQUENCE_LENGTH,
         ), f"Expected valid.shape == ({DEFAULT_SEQUENCE_LENGTH},), got {valid.shape}"
@@ -176,7 +177,7 @@ def test_nearest_neighbor_interpolation_with_phase_shifts(
 
 @pytest.mark.parametrize("n_signals", [0, 1, 10, 50])
 @pytest.mark.parametrize("keep_nans", [False, True])
-def test_nearest_neighbor_interpolation_with_phase_shifts_handles_nans(
+def test_previous_neighbor_interpolation_with_phase_shifts_handles_nans(
     n_signals, keep_nans
 ):
     with sequence_data_and_interpolator(
@@ -201,7 +202,7 @@ def test_nearest_neighbor_interpolation_with_phase_shifts_handles_nans(
         assert times.shape == valid.shape, "All samples should be valid"
         assert np.array_equal(
             interp, data[0:DEFAULT_SEQUENCE_LENGTH], equal_nan=True
-        ), "Nearest neighbor interpolation does not match expected data"
+        ), "Previous neighbor interpolation does not match expected data"
         assert valid.shape == (
             DEFAULT_SEQUENCE_LENGTH,
         ), f"Expected valid.shape == ({DEFAULT_SEQUENCE_LENGTH},), got {valid.shape}"
@@ -337,7 +338,7 @@ def test_linear_interpolation_with_phase_shifts(
 @pytest.mark.filterwarnings(
     "ignore:Interpolation returns empty array, no valid times queried.:UserWarning"
 )
-@pytest.mark.parametrize("interpolation_mode", ["nearest_neighbor", "linear"])
+@pytest.mark.parametrize("interpolation_mode", ["previous_neighbor", "linear"])
 @pytest.mark.parametrize("end_time", [0.05, 1.0, 5.0, 12.0])
 @pytest.mark.parametrize("keep_nans", [False, True])
 def test_interpolation_for_invalid_times(interpolation_mode, end_time, keep_nans):
@@ -360,7 +361,7 @@ def test_interpolation_for_invalid_times(interpolation_mode, end_time, keep_nans
         interp, valid = seq_interp.interpolate(times=times, return_valid=True)
         expected_valid = (
             np.where((times >= 0.0) & (times <= end_time))[0]
-            if interpolation_mode == "nearest_neighbor"
+            if interpolation_mode == "previous_neighbor"
             else np.where((times >= 0.0) & (times < end_time))[0]
         )
         assert (
@@ -376,7 +377,7 @@ def test_interpolation_for_invalid_times(interpolation_mode, end_time, keep_nans
 @pytest.mark.filterwarnings(
     "ignore:Interpolation returns empty array, no valid times queried.:UserWarning"
 )
-@pytest.mark.parametrize("interpolation_mode", ["nearest_neighbor", "linear"])
+@pytest.mark.parametrize("interpolation_mode", ["previous_neighbor", "linear"])
 @pytest.mark.parametrize("end_time", [0.05, 1.0, 5.0, 12.0])
 @pytest.mark.parametrize("keep_nans", [False, True])
 def test_interpolation_with_phase_shifts_for_invalid_times(
@@ -414,7 +415,7 @@ def test_interpolation_with_phase_shifts_for_invalid_times(
         ), f"Expected interp.shape == ({expected_nr_valid}, {n_signals}), got {interp.shape}"
 
 
-@pytest.mark.parametrize("interpolation_mode", ["nearest_neighbor", "linear"])
+@pytest.mark.parametrize("interpolation_mode", ["previous_neighbor", "linear"])
 @pytest.mark.parametrize("phase_shifts", [True, False])
 def test_interpolation_for_empty_times(interpolation_mode, phase_shifts):
     with sequence_data_and_interpolator(
@@ -442,7 +443,7 @@ def test_interpolation_for_empty_times(interpolation_mode, phase_shifts):
         assert valid.shape[0] == 0, "No data expected"
 
 
-def test_nearest_neighbor_interpolation_return_valid_false():
+def test_previous_neighbor_interpolation_return_valid_false():
     with sequence_data_and_interpolator(
         data_kwargs={
             "n_signals": 10,
@@ -466,7 +467,7 @@ def test_nearest_neighbor_interpolation_return_valid_false():
         ), "Data from return_valid=False should match data from return_valid=True"
 
 
-def test_nearest_neighbor_interpolation_default_return_valid():
+def test_previous_neighbor_interpolation_default_return_valid():
     with sequence_data_and_interpolator(
         data_kwargs={
             "n_signals": 10,
@@ -553,3 +554,34 @@ def test_interpolation_mode_not_implemented():
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+@pytest.mark.parametrize("shifts_per_signal", [False, True])
+def test_nearest_neighbor_is_a_deprecated_name_for_previous_neighbor(
+    shifts_per_signal,
+):
+    with sequence_data_and_interpolator(
+        data_kwargs={"n_signals": 5, "shifts_per_signal": shifts_per_signal},
+        interp_kwargs={"interpolation_mode": "previous_neighbor"},
+    ) as (timestamps, _, _, previous):
+        with pytest.warns(FutureWarning, match="returns the previous sample"):
+            nearest = Interpolator.create(
+                str(SEQUENCE_ROOT), interpolation_mode="nearest_neighbor"
+            )
+        assert nearest.interpolation_mode == "previous_neighbor"
+        # 0.6 samples after each sample, the previous and the nearest sample differ.
+        times = timestamps[:DEFAULT_SEQUENCE_LENGTH] + 0.6 * previous.time_delta
+        np.testing.assert_array_equal(
+            nearest.interpolate(times=times, return_valid=False),
+            previous.interpolate(times=times, return_valid=False),
+        )
+
+
+def test_previous_neighbor_is_the_default():
+    with sequence_data_and_interpolator() as (timestamps, data, _, seq_interp):
+        assert seq_interp.interpolation_mode == "previous_neighbor"
+        times = timestamps[:DEFAULT_SEQUENCE_LENGTH] + 0.6 * seq_interp.time_delta
+        np.testing.assert_array_equal(
+            seq_interp.interpolate(times=times, return_valid=False),
+            data[:DEFAULT_SEQUENCE_LENGTH],
+        )

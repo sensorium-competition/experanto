@@ -51,7 +51,7 @@ Default YAML configuration
           transforms:
             normalization: normalize_variance_only
           interpolation:
-            interpolation_mode: nearest_neighbor
+            interpolation_mode: previous_neighbor
           filters:
             nan_filter:
               __target__: experanto.filters.common_filters.nan_filter
@@ -65,7 +65,7 @@ Default YAML configuration
           transforms:
             normalization: normalize
           interpolation:
-            interpolation_mode: nearest_neighbor
+            interpolation_mode: previous_neighbor
           filters:
             nan_filter:
               __target__: experanto.filters.common_filters.nan_filter
@@ -79,7 +79,7 @@ Default YAML configuration
           transforms:
             normalization: normalize
           interpolation:
-            interpolation_mode: nearest_neighbor
+            interpolation_mode: previous_neighbor
           filters:
             nan_filter:
               __target__: experanto.filters.common_filters.nan_filter
@@ -234,7 +234,7 @@ Each modality (e.g., screen, responses, eye_tracker, treadmill) supports:
    Interpolation settings. This is modality specific, i.e., not all modalities
    support the same set of interpolation methods. Some examples include
    ``"rescale"`` for the screen and ``"interpolation_mode"`` (e.g.,
-   ``"nearest_neighbor"``) for sequences.
+   ``"previous_neighbor"``) for sequences.
 
 ``filters``
    Dictionary of filter functions to apply to the data.

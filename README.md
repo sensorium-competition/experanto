@@ -23,7 +23,7 @@ Experanto is a Python package for interpolating recordings and stimuli in neuros
 ## Features
 
 - Load and query multi-modal data (neural responses, eye tracking, treadmill, visual stimuli) through a single `Experiment` class.
-- Interpolate any modality at arbitrary time points, with linear or nearest-neighbor interpolation.
+- Interpolate any modality at arbitrary time points, with linear or previous-neighbor interpolation.
 - Combine recording sessions into a single dataloader.
 - Configure sampling rates, normalization, transforms and filtering in YAML.
 - Train with native PyTorch `Dataset` and `DataLoader` implementations.
