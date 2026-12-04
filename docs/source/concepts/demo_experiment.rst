@@ -9,7 +9,7 @@ in a single object. Its main job is to unify the access to all modalities.
 
 :meth:`Experiment.interpolate <experanto.experiment.Experiment.interpolate>` accepts an arbitrary array of time
 points and returns the corresponding values for each modality by looking them
-up in the raw stored data (e.g., using nearest-neighbour or linear
+up in the raw stored data (e.g., using previous-neighbor or linear
 interpolation for sequences). When you need a regular sampling grid or
 fixed-length intervals (chunks) for training, a dataset object such as
 :class:`~experanto.datasets.ChunkDataset` should be used **on top of**

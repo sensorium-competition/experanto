@@ -32,7 +32,7 @@ dataset:
       transforms:
         normalization: "normalize_variance_only"
       interpolation:
-        interpolation_mode: "nearest_neighbor"
+        interpolation_mode: "previous_neighbor"
       filters:
         nan_filter:
           __target__: experanto.filters.common_filters.nan_filter
@@ -46,7 +46,7 @@ dataset:
       transforms:
         normalization: "normalize"
       interpolation:
-        interpolation_mode: "nearest_neighbor"
+        interpolation_mode: "previous_neighbor"
       filters:
         nan_filter:
           __target__: experanto.filters.common_filters.nan_filter
@@ -60,7 +60,7 @@ dataset:
       transforms:
         normalization: "normalize"
       interpolation:
-        interpolation_mode: "nearest_neighbor"
+        interpolation_mode: "previous_neighbor"
       filters:
         nan_filter:
           __target__: experanto.filters.common_filters.nan_filter

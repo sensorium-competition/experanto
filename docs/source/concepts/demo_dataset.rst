@@ -67,7 +67,7 @@ To load a dataset, follow the steps below:
 This configuration ensures that:
 
 - **Screen data** is preprocessed with normalization (per default), resizing, and greyscale conversion.
-- **Response data** undergoes standardization and nearest-neighbor interpolation (per default).
+- **Response data** undergoes standardization and previous-neighbor interpolation (per default).
 
 Other modalities can be defined in the same manner as **Responses**. If your desired modalities do not match our existing data structures and config layout, you will need to implement them yourself.
 We appreciate contributions to Experanto in the form of pull requests via GitHub to make more modalities accessible.
