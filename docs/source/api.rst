@@ -27,6 +27,7 @@ Interpolators
    experanto.interpolators.PhaseShiftedSequenceInterpolator
    experanto.interpolators.ScreenInterpolator
    experanto.interpolators.TimeIntervalInterpolator
+   experanto.interpolators.EventInterpolator
    experanto.interpolators.SpikeInterpolator
    experanto.interpolators.ScreenTrial
    experanto.interpolators.ImageTrial
@@ -95,3 +96,12 @@ Filters
    :nosignatures:
 
    experanto.filters.common_filters.nan_filter
+
+Health check
+------------
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   experanto.health.health_check
