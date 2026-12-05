@@ -1018,6 +1018,37 @@ def _fast_count_events(all_events, offsets, window_starts, window_ends, out_coun
 _fast_count_spikes = _fast_count_events
 
 
+@njit(parallel=True)
+def _event_bounds(all_events, offsets, channels, start, end, lo, hi):
+    """Fill lo[k], hi[k] with the positions in all_events of the first event
+    at or after start and at or after end, for channel channels[k]."""
+    for k in prange(len(channels)):
+        i = channels[k]
+        channel_events = all_events[offsets[i] : offsets[i + 1]]
+        lo[k] = offsets[i] + np.searchsorted(channel_events, start)
+        hi[k] = offsets[i] + np.searchsorted(channel_events, end)
+
+
+@njit(parallel=True)
+def _gather_events(all_events, lo, out_offsets, out):
+    """Copy all_events[lo[k]:lo[k] + n_k] to out[out_offsets[k]:out_offsets[k + 1]]."""
+    for k in prange(len(lo)):
+        n = out_offsets[k + 1] - out_offsets[k]
+        out[out_offsets[k] : out_offsets[k + 1]] = all_events[lo[k] : lo[k] + n]
+
+
+def _events_between_flat(all_events, offsets, channels, start, end):
+    """The events of the given channels in [start, end), as (times, offsets)."""
+    lo = np.empty(len(channels), dtype=np.int64)
+    hi = np.empty(len(channels), dtype=np.int64)
+    _event_bounds(all_events, offsets, channels, float(start), float(end), lo, hi)
+    out_offsets = np.zeros(len(channels) + 1, dtype=np.int64)
+    np.cumsum(hi - lo, out=out_offsets[1:])
+    out = np.empty(out_offsets[-1], dtype=np.float64)
+    _gather_events(all_events, lo, out_offsets, out)
+    return out, out_offsets
+
+
 @njit
 def _first_unsorted_channel(all_events, offsets):
     """Return the first channel whose times are NaN or decrease, or -1.
@@ -1108,6 +1139,12 @@ class EventInterpolator(Interpolator):
         "count" returns the number of events per window. "binary" returns
         1.0 where a window contains at least one event and 0.0 elsewhere.
         Default is "count".
+    events_format : str, optional
+        What :meth:`events_between` returns. "list" gives one array per
+        channel. "flat" gives one array of times and the offsets of each
+        channel in it, the format the events are stored in. The flat form is
+        much faster for many channels and is what training code needs; see
+        :meth:`events_between`. Default is "list".
 
     Attributes
     ----------
@@ -1124,6 +1161,7 @@ class EventInterpolator(Interpolator):
     data_name = "events"
     offsets_key = "channel_offsets"
     outputs = ("count", "binary")
+    events_formats = ("list", "flat")
     # Whether malformed metadata or data raise (True) or only warn (False),
     # applied through _problem. SpikeInterpolator warns and loads the data as
     # its earlier version did, since that version accepted such folders.
@@ -1137,6 +1175,7 @@ class EventInterpolator(Interpolator):
         interpolation_align: str = "center",
         smoothing_sigma: float = 0.0,
         output: str = "count",
+        events_format: str = "list",
     ):
         super().__init__(root_folder)
 
@@ -1161,6 +1200,12 @@ class EventInterpolator(Interpolator):
             raise ValueError(
                 f"Unknown output: {self.output}, should be one of {self.outputs}"
             )
+        if events_format not in self.events_formats:
+            raise ValueError(
+                f"Unknown events_format: {events_format}, should be one of "
+                f"{self.events_formats}"
+            )
+        self.events_format = events_format
         if self.output != "count" and self.smoothing_sigma > 0:
             raise ValueError("smoothing_sigma > 0 requires output='count'.")
 
@@ -1343,7 +1388,7 @@ class EventInterpolator(Interpolator):
         start: float,
         end: float,
         channels: list[int | str] | None = None,
-    ) -> list[np.ndarray]:
+    ) -> list[np.ndarray] | tuple[np.ndarray, np.ndarray]:
         """Return the event times of each channel in ``[start, end)``.
 
         Unlike ``interpolate``, this returns the times themselves, for code that
@@ -1360,17 +1405,55 @@ class EventInterpolator(Interpolator):
 
         Returns
         -------
-        list of numpy.ndarray
-            One sorted float64 array per requested channel.
+        list of numpy.ndarray, or tuple of numpy.ndarray
+            With ``events_format="list"``, one sorted float64 array per
+            requested channel. With ``events_format="flat"``, a tuple
+            ``(times, offsets)``: ``times`` holds the events of all requested
+            channels, channel by channel, and the events of the ``i``-th
+            requested channel are ``times[offsets[i]:offsets[i + 1]]``.
+
+        Examples
+        --------
+        For three channels with the events ``[0.5, 1.2, 2.7, 3.1]``,
+        ``[0.9, 2.2]`` and ``[1.5, 1.7, 1.9, 4.0]``:
+
+        >>> interp.events_between(1.0, 3.0)  # doctest: +SKIP
+        [array([1.2, 2.7]), array([2.2]), array([1.5, 1.7, 1.9])]
+
+        With ``events_format: flat`` in the device's interpolation config:
+
+        >>> times, offsets = interp.events_between(1.0, 3.0)  # doctest: +SKIP
+        >>> times, offsets  # doctest: +SKIP
+        (array([1.2, 2.7, 2.2, 1.5, 1.7, 1.9]), array([0, 2, 3, 6]))
+
+        The flat form needs no loop over channels, also in training code. The
+        channel of each event, and binned counts, follow with vectorized
+        operations:
+
+        >>> import torch  # doctest: +SKIP
+        >>> times = torch.from_numpy(times)  # doctest: +SKIP
+        >>> counts = torch.from_numpy(np.diff(offsets))  # doctest: +SKIP
+        >>> channel = torch.repeat_interleave(torch.arange(len(counts)), counts)  # doctest: +SKIP
+        >>> bins = ((times - 1.0) / 0.5).long().clamp(0, 3)  # 4 bins of 0.5 s  # doctest: +SKIP
+        >>> binned = torch.zeros(len(counts), 4, dtype=times.dtype).index_put_(
+        ...     (channel, bins), torch.ones_like(times), accumulate=True
+        ... )  # doctest: +SKIP
+
+        To batch items, concatenate their ``times`` and shift each item's
+        ``offsets`` by the number of events before it.
         """
         if isinstance(channels, str):
             raise TypeError(
                 f"channels must be a list, e.g. ['{channels}'], not a single string."
             )
         if channels is None:
-            indices = range(self.n_signals)
+            indices = np.arange(self.n_signals, dtype=np.int64)
         else:
-            indices = [self._channel_index(c) for c in channels]
+            indices = np.array(
+                [self._channel_index(c) for c in channels], dtype=np.int64
+            )
+        if self.events_format == "flat":
+            return _events_between_flat(self.events, self.offsets, indices, start, end)
         out = []
         for i in indices:
             channel_events = self.events[self.offsets[i] : self.offsets[i + 1]]

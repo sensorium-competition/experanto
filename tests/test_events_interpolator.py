@@ -481,3 +481,50 @@ def test_experanto_exports_health_check():
     import experanto
 
     assert experanto.health_check is health_check
+
+
+def test_flat_events_between_matches_the_list_form():
+    names = ["prex", "inh", "postx"]
+    with events_data_and_interpolator(
+        data_kwargs={"channel_names": names, "empty_channels": (1,)}
+    ) as (gt, interp):
+        start, end = 12.3, 45.6
+        expected = interp.events_between(start, end)
+        interp.events_format = "flat"
+        times, offsets = interp.events_between(start, end)
+        assert times.dtype == np.float64 and offsets.dtype == np.int64
+        np.testing.assert_array_equal(
+            offsets, np.cumsum([0] + [len(e) for e in expected])
+        )
+        for i, exp in enumerate(expected):
+            np.testing.assert_array_equal(times[offsets[i] : offsets[i + 1]], exp)
+
+        # A subset of channels, in the order given.
+        times, offsets = interp.events_between(start, end, ["postx", 0])
+        np.testing.assert_array_equal(times[offsets[0] : offsets[1]], expected[2])
+        np.testing.assert_array_equal(times[offsets[1] : offsets[2]], expected[0])
+
+        # Half-open, as the list form.
+        t = gt[0][10]
+        times, offsets = interp.events_between(t, t + 1.0, [0])
+        assert t in times
+        times, offsets = interp.events_between(t - 1.0, t, [0])
+        assert t not in times
+
+
+def test_flat_events_between_with_no_events_in_range():
+    with events_data_and_interpolator(data_kwargs={"n_channels": 2}) as (_, interp):
+        interp.events_format = "flat"
+        times, offsets = interp.events_between(1e6, 1e6 + 1.0)
+        assert times.size == 0
+        np.testing.assert_array_equal(offsets, [0, 0, 0])
+
+
+def test_events_format_is_checked(tmp_path):
+    with events_data_and_interpolator() as (_, interp):
+        root = interp.root_folder
+        with pytest.raises(ValueError, match="events_format"):
+            EventInterpolator(str(root), events_format="ragged")
+        assert (
+            EventInterpolator(str(root), events_format="flat").events_format == "flat"
+        )
