@@ -172,7 +172,7 @@ class ChunkDataset(Dataset):
           transforms:
             normalize_variance_only: true # old standardize: true
           interpolation:
-            interpolation_mode: nearest_neighbor
+            interpolation_mode: previous_neighbor
         eye_tracker:
           sampling_rate: null
           chunk_size: null
@@ -180,7 +180,7 @@ class ChunkDataset(Dataset):
           transforms:
             normalize: true
           interpolation:
-            interpolation_mode: nearest_neighbor
+            interpolation_mode: previous_neighbor
         treadmill:
           sampling_rate: null
           chunk_size: null
@@ -188,7 +188,7 @@ class ChunkDataset(Dataset):
           transforms:
             normalize: true
           interpolation:
-            interpolation_mode: nearest_neighbor
+            interpolation_mode: previous_neighbor
 
     Examples
     --------

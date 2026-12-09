@@ -157,7 +157,7 @@ class SequenceInterpolator(Interpolator):
     """Interpolator for time series data.
 
     Handles regularly-sampled time series stored as memory-mapped or NumPy
-    arrays. Supports nearest-neighbor and linear interpolation modes.
+    arrays. Supports previous-neighbor and linear interpolation modes.
 
     Parameters
     ----------
@@ -167,10 +167,13 @@ class SequenceInterpolator(Interpolator):
         If True, loads memory-mapped data into RAM for faster access.
     keep_nans : bool, default=False
         If False and ``interpolation_mode='linear'``, replaces NaN values with
-        column means during interpolation. For ``'nearest_neighbor'``, NaNs are
+        column means during interpolation. For ``'previous_neighbor'``, NaNs are
         left unchanged.
-    interpolation_mode : str, default='nearest_neighbor'
-        Interpolation method: ``'nearest_neighbor'`` or ``'linear'``.
+    interpolation_mode : str, default='previous_neighbor'
+        Interpolation method: ``'previous_neighbor'`` or ``'linear'``.
+        ``'previous_neighbor'`` returns the last sample at or before each time.
+        ``'nearest_neighbor'`` is a deprecated name for ``'previous_neighbor'``
+        and raises a :class:`FutureWarning`.
     normalize : bool, default=False
         If True, normalizes data using stored mean/std statistics.
     normalize_subtract_mean : bool, default=False
@@ -205,7 +208,7 @@ class SequenceInterpolator(Interpolator):
         root_folder: str,
         cache_data: bool = False,  # already cached, put it here for consistency
         keep_nans: bool = False,
-        interpolation_mode: str = "nearest_neighbor",
+        interpolation_mode: str = "previous_neighbor",
         normalize: bool = False,
         normalize_subtract_mean: bool = False,
         normalize_std_threshold: float | None = None,  # or 0.01
@@ -214,6 +217,16 @@ class SequenceInterpolator(Interpolator):
         super().__init__(root_folder)
         meta = self.load_meta()
         self.keep_nans = keep_nans
+        if interpolation_mode == "nearest_neighbor":
+            warnings.warn(
+                "interpolation_mode='nearest_neighbor' returns the previous sample "
+                "(the last one at or before each time), not the nearest one. Use "
+                "interpolation_mode='previous_neighbor' instead; 'nearest_neighbor' "
+                "will be deprecated soon.",
+                FutureWarning,
+                stacklevel=2,
+            )
+            interpolation_mode = "previous_neighbor"
         self.interpolation_mode = interpolation_mode
         self.normalize = normalize
         self.normalize_subtract_mean = normalize_subtract_mean
@@ -293,7 +306,7 @@ class SequenceInterpolator(Interpolator):
             int
         )
 
-        if self.interpolation_mode == "nearest_neighbor":
+        if self.interpolation_mode == "previous_neighbor":
             data = self._data[idx_lower]
 
             return (data, valid) if return_valid else data
@@ -340,7 +353,7 @@ class SequenceInterpolator(Interpolator):
 
         else:
             raise NotImplementedError(
-                "interpolation_mode should be linear or nearest_neighbor"
+                "interpolation_mode should be linear or previous_neighbor"
             )
 
     def close(self) -> None:
@@ -379,7 +392,7 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
         root_folder: str,
         cache_data: bool = False,  # already cached, put it here for consistency
         keep_nans: bool = False,
-        interpolation_mode: str = "nearest_neighbor",
+        interpolation_mode: str = "previous_neighbor",
         normalize: bool = False,
         normalize_subtract_mean: bool = False,
         normalize_std_threshold: float | None = None,  # or 0.01
@@ -431,7 +444,7 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
             / self.time_delta
         ).astype(int)
 
-        if self.interpolation_mode == "nearest_neighbor":
+        if self.interpolation_mode == "previous_neighbor":
             data = np.take_along_axis(self._data, idx_lower, axis=0)
             return (data, valid) if return_valid else data
 
@@ -481,7 +494,7 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
             return (interpolated, valid) if return_valid else interpolated
         else:
             raise NotImplementedError(
-                "interpolation_mode should be linear or nearest_neighbor"
+                "interpolation_mode should be linear or previous_neighbor"
             )
 
 

@@ -158,7 +158,7 @@ def test_get_valid_range_all_devices(tmp_path, device_name, start_t, end_t):
         config["device_2"] = {
             "sampling_rate": 1.0,
             "chunk_size": 40,
-            "interpolation": {"interpolation_mode": "nearest_neighbor"},
+            "interpolation": {"interpolation_mode": "previous_neighbor"},
         }
         experiment = Experiment(
             root_folder=str(experiment_path), modality_config=config
