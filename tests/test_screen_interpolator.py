@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from experanto.interpolators import Interpolator, ScreenInterpolator
+from experanto.interpolators import LUMA_WEIGHTS, Interpolator, ScreenInterpolator
 
 from .create_screen_data import SCREEN_ROOT, create_screen_data
 
@@ -11,6 +11,7 @@ CHANNEL_CONFIGS = [
     pytest.param((32, 48), 1, id="gray-1ch"),
     pytest.param((32, 48), 3, id="gray-3ch"),
     pytest.param((32, 48, 3), 3, id="rgb-3ch"),
+    pytest.param((32, 48, 3), 1, id="rgb-1ch"),
 ]
 
 # Mean absolute error (grey levels, 0-255) tolerated per frame for lossy storage.
@@ -26,6 +27,8 @@ def _to_tchw(frames: np.ndarray, number_channels: int) -> np.ndarray:
     x = frames.astype(np.float32)
     if x.ndim == 3:
         return np.repeat(x[:, np.newaxis], number_channels, axis=1)
+    if number_channels == 1:  # RGB -> luma, same formula as the interpolator
+        return (x @ LUMA_WEIGHTS)[:, np.newaxis]
     return x.transpose(0, 3, 1, 2)
 
 
@@ -194,3 +197,79 @@ def test_normalize_init(rescale):
                 cv2.resize(mean, (w, h), interpolation=cv2.INTER_AREA),
                 atol=1e-4,
             )
+
+
+# --- format_data -------------------------------------------------------------
+
+format_data = ScreenInterpolator.format_data
+
+
+@pytest.mark.parametrize(
+    "shape, has_time_axis, number_channels, expected_shape",
+    [
+        ((8, 12), False, 1, (1, 8, 12, 1)),
+        ((8, 12), False, 3, (1, 8, 12, 3)),
+        ((8, 12, 3), False, 3, (1, 8, 12, 3)),
+        ((8, 12, 4), False, 3, (1, 8, 12, 3)),
+        ((5, 8, 12), True, 1, (5, 8, 12, 1)),
+        ((5, 8, 12, 3), True, 3, (5, 8, 12, 3)),
+        ((1, 8, 12), True, 3, (1, 8, 12, 3)),  # blank/invalid trial layout
+        # Layouts the former shape heuristic misread (last dim <= 4 or equal
+        # to number_channels was taken as channels):
+        ((1, 8, 3), True, 1, (1, 8, 3, 1)),  # blank trial with W == 3
+        ((8, 3), False, 3, (1, 8, 3, 3)),  # image with W == number_channels
+    ],
+)
+def test_format_data_layout(shape, has_time_axis, number_channels, expected_shape):
+    data = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    assert format_data(data, has_time_axis, number_channels).shape == expected_shape
+
+
+def test_format_data_is_deterministic():
+    data = np.random.default_rng(0).integers(0, 256, (4, 8, 12, 3), dtype=np.uint8)
+    a = format_data(data, True, 1)
+    b = format_data(data, True, 1)
+    np.testing.assert_array_equal(a, b)
+
+
+def test_format_data_stacked_gray_is_exact():
+    gray = np.random.default_rng(0).integers(0, 256, (4, 8, 12), dtype=np.uint8)
+    stacked = np.repeat(gray[..., np.newaxis], 3, axis=-1)
+    out = format_data(stacked, True, 1)
+    assert out.dtype == np.uint8
+    np.testing.assert_array_equal(out[..., 0], gray)
+
+
+def test_format_data_rgb_to_luma():
+    rgb = np.random.default_rng(0).integers(0, 256, (4, 8, 12, 3), dtype=np.uint8)
+    out = format_data(rgb, True, 1)
+    assert out.dtype == np.float32  # no truncation back to uint8
+    reference = np.stack([cv2.cvtColor(f, cv2.COLOR_RGB2GRAY) for f in rgb])
+    # cv2 rounds to uint8 (0.5) and uses 14-bit fixed-point coefficients
+    # (<= 3 * 0.5 / 2**14 * 255 ~ 0.023)
+    np.testing.assert_allclose(out[..., 0], reference, atol=0.55)
+
+
+def test_format_data_rgba():
+    rng = np.random.default_rng(0)
+    rgba = rng.integers(0, 256, (8, 12, 4), dtype=np.uint8)
+    np.testing.assert_array_equal(format_data(rgba, False, 3)[0], rgba[..., :3])
+    np.testing.assert_allclose(
+        format_data(rgba, False, 1)[0, ..., 0],
+        rgba[..., :3].astype(np.float32) @ LUMA_WEIGHTS,
+    )
+
+
+@pytest.mark.parametrize(
+    "shape, has_time_axis, number_channels",
+    [
+        ((8, 12, 3), False, 2),  # 3 -> 2 channels
+        ((8, 12, 2), False, 3),  # 2 -> 3 channels
+        ((8, 12, 4), False, 2),  # 4 -> 2 channels
+        ((5, 8, 12, 3), False, 3),  # 4-D data from a single-frame trial
+        ((8, 12), True, 1),  # 2-D data from a trial with a time axis
+    ],
+)
+def test_format_data_invalid(shape, has_time_axis, number_channels):
+    with pytest.raises(ValueError):
+        format_data(np.zeros(shape, dtype=np.float32), has_time_axis, number_channels)

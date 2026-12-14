@@ -20,6 +20,9 @@ from .intervals import TimeInterval
 
 logger = logging.getLogger(__name__)
 
+# ITU-R BT.601 luma weights for RGB -> grayscale (same as cv2)
+LUMA_WEIGHTS = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
 
 class Interpolator:
     """Abstract base class for time series interpolation.
@@ -737,15 +740,14 @@ class ScreenInterpolator(Interpolator):
 
             if isinstance(current_trial, EncodedVideoTrial):
                 data = current_trial.get_data(frame_indices=frame_indices)
-                data = self.format_data(
-                    data
-                )  # add channels for proper handling. Handles missing time / channels dimensions.
-
             else:
                 data = current_trial.get_data()
-                data = self.format_data(
-                    data
-                )  # add channels for proper handling. Handles missing time / channels dimensions.
+
+            # (T, H, W, number_channels); layout is defined by the trial type
+            data = self.format_data(
+                data, current_trial.has_time_axis, self.number_channels
+            )
+            if not isinstance(current_trial, EncodedVideoTrial):
                 data = data[frame_indices]
 
             if self.rescale:
@@ -759,68 +761,55 @@ class ScreenInterpolator(Interpolator):
         )  # transform into (T, C, H, W) after finishing with Cv2 operation
         return (out, valid) if return_valid else out
 
-    def format_data(self, data: np.ndarray) -> np.ndarray:
-        # Make sure all data has shape (T, H, W, C)
-        if len(data.shape) == 2:
-            # (H, W) → add time at dim 0 and channels at dim 3
-            data = data[np.newaxis, :, :, np.newaxis]  # (1, H, W, 1)
+    @staticmethod
+    def format_data(
+        data: np.ndarray, has_time_axis: bool, number_channels: int
+    ) -> np.ndarray:
+        """Bring trial data into shape ``(T, H, W, number_channels)``.
 
-        elif len(data.shape) == 3:
-            # Could be either (H, W, C) or (T, H, W)
-            # check if last dim is channels
-            if data.shape[2] in range(1, 5) or data.shape[2] == self.number_channels:
-                # Assume (H, W, C)
-                data = data[np.newaxis, :, :, :]  # (1, H, W, C)
+        The layout is taken from the trial type, not guessed from the shape:
+        trials with a time axis return ``(T, H, W)`` or ``(T, H, W, C)``,
+        single-frame trials (images) return ``(H, W)`` or ``(H, W, C)``.
 
-            else:
-                # Assume (T, H, W) - add channels dim and repeat channels
-                data = data[:, :, :, np.newaxis]  # (T, H, W, 1)
+        Channel conversion to ``number_channels``:
 
-        elif len(data.shape) == 4:
-            pass
+        - ``C == number_channels``: unchanged
+        - ``C == 1``: repeated
+        - ``C == 4`` to 3: alpha channel dropped
+        - ``C`` in (3, 4) to 1: BT.601 luma of RGB, as float32; data whose
+          colour channels are all equal (stacked grayscale) is passed through
+          exactly
 
-        else:
-            raise ValueError(
-                f"Unexpected data shape: we expect 2,3 or 4-dimensional array but got data.shape={data.shape}"
-            )
+        Any other combination raises ``ValueError``.
+        """
+        expected_ndim = (3, 4) if has_time_axis else (2, 3)
+        if data.ndim not in expected_ndim:
+            layout = "(T, H, W[, C])" if has_time_axis else "(H, W[, C])"
+            raise ValueError(f"Expected trial data of shape {layout}, got {data.shape}")
+        if not has_time_axis:
+            data = data[np.newaxis]
+        if data.ndim == 3:
+            data = data[..., np.newaxis]
 
-        # Format number of channels correctly to fit output array
-        if data.shape[3] == self.number_channels:
-            pass
-
-        # If single channel then repeat into desired amount
-        elif data.shape[3] < self.number_channels and data.shape[3] == 1:
-            data = np.repeat(data, self.number_channels, axis=3)
-
-        elif self.number_channels == 1 and data.shape[-1] != 1:
-            # 1. Take a very small random sample to check for stacked grayscale
-            # We use a flat view to avoid indexing issues between images and videos
-            flat_view = data.reshape(-1, data.shape[-1])
-            num_pixels = flat_view.shape[0]
-            sample_idx = np.random.randint(0, num_pixels, size=min(num_pixels, 1000))
-            sample = flat_view[sample_idx]
-
-            # 2. Check if it's "fake" color (stacked grayscale)
-            is_stacked_gray = np.allclose(
-                sample[:, 0], sample[:, 1], atol=1e-3
-            ) and np.allclose(sample[:, 1], sample[:, 2], atol=1e-3)
-
-            if is_stacked_gray:
-                # Just slice the first channel if it's stacked grayscale
-                data = data[..., 0:1]
-            elif not is_stacked_gray:
-                # 3. Actual conversion using vectorized math (faster than cv2 loop for 4D)
-                if data.shape[-1] == 3:
-                    weights = np.array([0.299, 0.587, 0.114], dtype=np.float32)
-                    # Dot product reduces (T, H, W, 3) to (T, H, W)
-                    data = (data[..., :3] @ weights).astype(data.dtype)[..., np.newaxis]
-
-            else:
-                raise ValueError(
-                    f"Cannot broadcast data with : {data.shape[3]} channels into {self.number_channels} channels."
-                )
-
-        return data
+        channels = data.shape[-1]
+        if channels == number_channels:
+            return data
+        if channels == 1:
+            return np.repeat(data, number_channels, axis=-1)
+        if channels == 4 and number_channels in (1, 3):
+            data, channels = data[..., :3], 3  # drop alpha
+            if number_channels == 3:
+                return data
+        if channels == 3 and number_channels == 1:
+            if np.array_equal(data[..., 0], data[..., 1]) and np.array_equal(
+                data[..., 1], data[..., 2]
+            ):
+                return data[..., :1]  # stacked grayscale, exact
+            return (data.astype(np.float32) @ LUMA_WEIGHTS)[..., np.newaxis]
+        raise ValueError(
+            f"Cannot convert data with {channels} channels to "
+            f"number_channels={number_channels}"
+        )
 
     def rescale_frames(self, data: np.ndarray) -> np.ndarray:
         """Rescale frame to the configured image size.
@@ -1004,6 +993,9 @@ class ScreenTrial:
         If True, loads and caches data on initialization.
     """
 
+    #: True if get_data returns (T, H, W[, C]); False for a single (H, W[, C]) frame
+    has_time_axis: bool = True
+
     def __init__(
         self,
         data_file_name: str | Path,
@@ -1072,6 +1064,8 @@ class ScreenTrial:
 class ImageTrial(ScreenTrial):
     """Trial containing a single static image."""
 
+    has_time_axis = False
+
     def __init__(
         self,
         data_file_name: str | Path,
@@ -1089,6 +1083,8 @@ class ImageTrial(ScreenTrial):
 
 
 class EncodedImageTrial(ScreenTrial):
+    has_time_axis = False
+
     def __init__(
         self,
         data_file_name: str | Path,
