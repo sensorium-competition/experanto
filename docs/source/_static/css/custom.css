@@ -1,0 +1,10 @@
+/* Dark top of the sidebar, so the pink time point of the logo stands out. */
+.wy-side-nav-search,
+.wy-nav-top {
+  background-color: #14202b;
+}
+.wy-side-nav-search > a img.logo,
+.wy-side-nav-search .wy-dropdown > a img.logo {
+  max-width: 85%;
+  padding: 4px 0;
+}

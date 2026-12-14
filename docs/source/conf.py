@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.abspath("../.."))
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
-project = "experanto"
+project = "Experanto"
 copyright = f"{datetime.today().strftime('%Y')}, sinzlab"
 author = "sinzlab"
 release = "0.1"
@@ -79,12 +79,13 @@ autodoc_mock_imports = [
     "cv2",
     "pandas",
     "hydra",
-    "omegaconf",
     "jaxtyping",
     "plotly",
     "optree",
     "rootutils",
     "numba",
+    "numpy",
+    "yaml",
 ]
 
 # -- Intersphinx settings (cross-references to external docs) ----------------
@@ -102,4 +103,8 @@ intersphinx_mapping = {
 
 html_theme = "sphinx_rtd_theme"
 html_static_path = ["_static"]
+html_css_files = ["css/custom.css"]
+html_logo = "_static/logo/experanto-logo-dark.svg"
+html_favicon = "_static/logo/experanto-mark-light.svg"
+html_theme_options = {"logo_only": True}
 add_module_names = False

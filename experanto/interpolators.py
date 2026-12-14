@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import re
-import typing
 import warnings
 from abc import abstractmethod
 from pathlib import Path
@@ -74,7 +73,7 @@ class Interpolator:
     @abstractmethod
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
-    ) -> Union[tuple[np.ndarray, np.ndarray], np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
         """Map an array of time points to interpolated data values."""
         ...
 
@@ -115,17 +114,19 @@ class Interpolator:
         ValueError
             If the modality type is not supported.
         """
-        with open(Path(root_folder) / "meta.yml", "r") as file:
+        with open(Path(root_folder) / "meta.yml") as file:
             meta_data = yaml.safe_load(file)
         modality = meta_data.get("modality")
 
         if modality == "sequence":
             if meta_data.get("phase_shift_per_signal", False):
                 return PhaseShiftedSequenceInterpolator(
-                    root_folder, cache_data, **kwargs
+                    root_folder, cache_data=cache_data, **kwargs
                 )
             else:
-                return SequenceInterpolator(root_folder, cache_data, **kwargs)
+                return SequenceInterpolator(
+                    root_folder, cache_data=cache_data, **kwargs
+                )
         elif modality == "screen":
             number_channels = meta_data.get("number_channels", 1)
             image_names = meta_data.get("image_names", False)
@@ -133,9 +134,11 @@ class Interpolator:
                 root_folder, cache_data, number_channels, image_names, **kwargs
             )
         elif modality == "time_interval":
-            return TimeIntervalInterpolator(root_folder, cache_data, **kwargs)
+            return TimeIntervalInterpolator(
+                root_folder, cache_data=cache_data, **kwargs
+            )
         elif modality == "spikes":
-            return SpikeInterpolator(root_folder, cache_data, **kwargs)
+            return SpikeInterpolator(root_folder, cache_data=cache_data, **kwargs)
         else:
             raise ValueError(
                 f"There is no interpolator for {modality}. Please use 'sequence', 'screen', 'time_interval' as modality or provide a custom interpolator."
@@ -206,7 +209,7 @@ class SequenceInterpolator(Interpolator):
         interpolation_mode: str = "nearest_neighbor",
         normalize: bool = False,
         normalize_subtract_mean: bool = False,
-        normalize_std_threshold: typing.Optional[float] = None,  # or 0.01
+        normalize_std_threshold: float | None = None,  # or 0.01
         **kwargs,
     ) -> None:
         super().__init__(root_folder)
@@ -271,18 +274,20 @@ class SequenceInterpolator(Interpolator):
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
-    ) -> Union[tuple[np.ndarray, np.ndarray], np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
         valid = self.valid_times(times)
         valid_times = times[valid]
 
         if len(valid_times) == 0:
             warnings.warn(
-                "Sequence interpolation returns empty array, no valid times queried"
+                "Interpolation returns empty array, no valid times queried.",
+                UserWarning,
+                stacklevel=2,
             )
             return (
-                (np.empty((0, self._data.shape[1])), valid)
+                (np.empty((0, self._data.shape[1]), dtype=self._data.dtype), valid)
                 if return_valid
-                else np.empty((0, self._data.shape[1]))
+                else np.empty((0, self._data.shape[1]), dtype=self._data.dtype)
             )
 
         idx_lower = np.floor((valid_times - self.start_time) / self.time_delta).astype(
@@ -300,7 +305,9 @@ class SequenceInterpolator(Interpolator):
 
             if np.any(idx_lower < 0):  # should not be possible
                 warnings.warn(
-                    f"Interpolation index {idx_lower} is negative. This should not happen."
+                    f"Interpolation index {idx_lower} is negative. This should not happen.",
+                    UserWarning,
+                    stacklevel=2,
                 )
                 overflow_mask = overflow_mask | idx_lower < 0
 
@@ -309,8 +316,8 @@ class SequenceInterpolator(Interpolator):
             idx_upper = idx_upper[~overflow_mask]
             idx_lower = idx_lower[~overflow_mask]
 
-            times_lower = idx_lower * self.time_delta
-            times_upper = idx_upper * self.time_delta
+            times_lower = self.start_time + (idx_lower * self.time_delta)
+            times_upper = self.start_time + (idx_upper * self.time_delta)
             denom = times_upper - times_lower
 
             times_valid = valid_times[~overflow_mask]
@@ -334,11 +341,17 @@ class SequenceInterpolator(Interpolator):
 
         else:
             raise NotImplementedError(
-                f"interpolation_mode should be linear or nearest_neighbor"
+                "interpolation_mode should be linear or nearest_neighbor"
             )
 
     def close(self) -> None:
         super().close()
+
+        if hasattr(self, "_data") and isinstance(self._data, np.memmap):
+            mmap_obj = getattr(self._data, "_mmap", None)
+            if mmap_obj is not None:
+                mmap_obj.close()
+
         del self._data
 
 
@@ -370,7 +383,7 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
         interpolation_mode: str = "nearest_neighbor",
         normalize: bool = False,
         normalize_subtract_mean: bool = False,
-        normalize_std_threshold: typing.Optional[float] = None,  # or 0.01
+        normalize_std_threshold: float | None = None,  # or 0.01
         **kwargs,
     ) -> None:
         super().__init__(
@@ -394,18 +407,20 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
-    ) -> Union[tuple[np.ndarray, np.ndarray], np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
         valid = self.valid_times(times)
         valid_times = times[valid]
 
         if len(valid_times) == 0:
             warnings.warn(
-                "Sequence interpolation returns empty array, no valid times queried"
+                "Interpolation returns empty array, no valid times queried.",
+                UserWarning,
+                stacklevel=2,
             )
             return (
-                (np.empty((0, self._data.shape[1])), valid)
+                (np.empty((0, self._data.shape[1]), dtype=self._data.dtype), valid)
                 if return_valid
-                else np.empty((0, self._data.shape[1]))
+                else np.empty((0, self._data.shape[1]), dtype=self._data.dtype)
             )
 
         idx_lower = np.floor(
@@ -427,14 +442,20 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
 
             if np.any(idx_lower < 0):  # should not be possible
                 warnings.warn(
-                    f"Interpolation index {idx_lower} is negative. This should not happen."
+                    f"Interpolation index {idx_lower} is negative. This should not happen.",
+                    UserWarning,
+                    stacklevel=2,
                 )
                 overflow_mask = overflow_mask | idx_lower < 0
 
-            valid = valid[~overflow_mask.any(axis=1)]
+            mask = ~overflow_mask.any(axis=1)
+            valid = valid[mask]
+            idx_upper = idx_upper[mask]
+            idx_lower = idx_lower[mask]
+            valid_times = valid_times[mask]
 
-            times_lower = idx_lower * self.time_delta
-            times_upper = idx_upper * self.time_delta
+            times_lower = self.start_time + (idx_lower * self.time_delta)
+            times_upper = self.start_time + (idx_upper * self.time_delta)
             denom = times_upper - times_lower
 
             time_dim = valid_times[:, np.newaxis] - self._phase_shifts[np.newaxis, :]
@@ -459,10 +480,9 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
                 np.copyto(interpolated, neuron_means, where=np.isnan(interpolated))
 
             return (interpolated, valid) if return_valid else interpolated
-
         else:
             raise NotImplementedError(
-                f"interpolation_mode should be linear or nearest_neighbor"
+                "interpolation_mode should be linear or nearest_neighbor"
             )
 
 
@@ -487,6 +507,8 @@ class ScreenInterpolator(Interpolator):
         native image size from metadata.
     normalize : bool, default=False
         If True, normalizes frames using stored mean/std statistics.
+    use_stimuli_names : bool, default=False
+        If True, uses ``stimulus_name`` from metadata to locate data files instead of trial keys.
     **kwargs
         Additional keyword arguments (ignored).
 
@@ -515,6 +537,7 @@ class ScreenInterpolator(Interpolator):
         device: str = "cpu",
         number_threads_decoding: int = 1,
         normalize: bool = False,
+        use_stimuli_names: bool = False,
         **kwargs,
     ) -> None:
         super().__init__(root_folder)
@@ -582,7 +605,7 @@ class ScreenInterpolator(Interpolator):
 
         # Read each YAML file and store under its filename
         for meta_file in meta_files:
-            with open(meta_file, "r") as file:
+            with open(meta_file) as file:
                 file_base_name = meta_file.stem
                 yaml_content = yaml.safe_load(file)
                 all_data[file_base_name] = yaml_content
@@ -596,7 +619,7 @@ class ScreenInterpolator(Interpolator):
             logger.info("Combining metadata files...")
             self._combine_metadatas()
 
-        with open(self.root_folder / "combined_meta.json", "r") as file:
+        with open(self.root_folder / "combined_meta.json") as file:
             self.combined_meta = json.load(file)
 
         metadatas = []
@@ -670,7 +693,7 @@ class ScreenInterpolator(Interpolator):
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
-    ) -> Union[tuple[np.ndarray, np.ndarray], np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
         valid = self.valid_times(times)
         valid_times = times[valid]
         valid_times += 1e-4  # add small offset to avoid numerical issues
@@ -818,6 +841,20 @@ class ScreenInterpolator(Interpolator):
             axis=0,
         )
 
+    def close(self) -> None:
+        super().close()
+
+        if hasattr(self, "trials"):
+            for trial in self.trials:
+                if hasattr(trial, "_cached_data") and isinstance(
+                    trial._cached_data, np.memmap
+                ):
+                    mmap_obj = getattr(trial._cached_data, "_mmap", None)
+                    if mmap_obj is not None:
+                        mmap_obj.close()
+                    del trial._cached_data
+            del self.trials
+
 
 class TimeIntervalInterpolator(Interpolator):
     """Interpolator for labeled time intervals.
@@ -882,7 +919,7 @@ class TimeIntervalInterpolator(Interpolator):
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
-    ) -> Union[tuple[np.ndarray, np.ndarray], np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
         valid = self.valid_times(times)
         valid_times = times[valid]
 
@@ -891,7 +928,9 @@ class TimeIntervalInterpolator(Interpolator):
 
         if n_times == 0:
             warnings.warn(
-                "TimeIntervalInterpolator returns an empty array, no valid times queried."
+                "Interpolation returns empty array, no valid times queried.",
+                UserWarning,
+                stacklevel=2,
             )
             return (
                 (np.empty((0, n_labels), dtype=bool), valid)
@@ -908,14 +947,18 @@ class TimeIntervalInterpolator(Interpolator):
 
             if len(intervals) == 0:
                 warnings.warn(
-                    f"TimeIntervalInterpolator found no intervals for label: {label}"
+                    f"TimeIntervalInterpolator found no intervals for label: {label}",
+                    UserWarning,
+                    stacklevel=2,
                 )
                 continue
 
             for start, end in intervals:
                 if start > end:
                     warnings.warn(
-                        f"Invalid interval found for label: {label}, interval: ({start}, {end})"
+                        f"Invalid interval found for label: {label}, interval: ({start}, {end})",
+                        UserWarning,
+                        stacklevel=2,
                     )
                     continue
                 # Half-open interval [start, end): inclusive start, exclusive end
@@ -949,7 +992,7 @@ class ScreenTrial:
 
     def __init__(
         self,
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data: dict,
         image_size: tuple,
         first_frame_idx: int,
@@ -969,7 +1012,7 @@ class ScreenTrial:
 
     @staticmethod
     def create(
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data: dict,
         cache_data: bool = False,
         encoded: bool = False,
@@ -1325,17 +1368,22 @@ class SpikeInterpolator(Interpolator):
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
-    ) -> Union[tuple[np.ndarray, np.ndarray], np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
         # 1. Filter for valid times
         valid = self.valid_times(times)
         valid_times = times[valid]
 
         # Handle edge case where no times are valid
         if len(valid_times) == 0:
+            warnings.warn(
+                "Interpolation returns empty array, no valid times queried.",
+                UserWarning,
+                stacklevel=2,
+            )
             return (
-                (np.empty((0, self.n_signals)), valid)
+                (np.empty((0, self.n_signals), dtype=np.float64), valid)
                 if return_valid
-                else np.empty((0, self.n_signals))
+                else np.empty((0, self.n_signals), dtype=np.float64)
             )
 
         # 2. Prepare boundaries
