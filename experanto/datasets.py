@@ -14,7 +14,7 @@ import torchvision
 from hydra.utils import instantiate
 from omegaconf import DictConfig, ListConfig
 from torch.utils.data import Dataset
-from torchvision.transforms.v2 import Compose, Lambda, ToTensor
+from torchvision.transforms.v2 import Compose, Lambda
 
 from .configs import DEFAULT_MODALITY_CONFIG
 from .experiment import Experiment
@@ -379,6 +379,11 @@ class ChunkDataset(Dataset):
         else:
             return torch.from_numpy(x)
 
+    @staticmethod
+    def to_tensor_with_channel(x):
+        """(T, N) array -> (1, T, N) float32 tensor. Replaces deprecated ToTensor (#77)."""
+        return torch.from_numpy(x).float().unsqueeze(0)
+
     def initialize_transforms(self):
         """Initialize data transforms for each device based on modality config."""
         transforms = {}
@@ -394,14 +399,10 @@ class ChunkDataset(Dataset):
                             transform_list.append(module)
 
                 transform_list.insert(0, add_channel)
-
             else:
-                transform_list = [
-                    lambda x: torch.from_numpy(x)
-                    .float()
-                    .unsqueeze(0)  # Add C dim to use torchvision transform
-                ]
+                transform_list = [Lambda(self.to_tensor_with_channel)]
 
+            # Normalization.
             if self.modality_config[device_name].transforms.get("normalization", False):
                 transform_list.append(
                     torchvision.transforms.Normalize(
@@ -411,7 +412,6 @@ class ChunkDataset(Dataset):
                 )
 
             transforms[device_name] = Compose(transform_list)
-
         return transforms
 
     def _get_callable_filter(self, filter_config):

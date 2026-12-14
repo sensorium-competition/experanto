@@ -7,11 +7,10 @@ import re
 import warnings
 from abc import abstractmethod
 from pathlib import Path
-from typing import Optional, Union, cast
+from typing import cast
 
 import cv2
 import numpy as np
-import numpy.lib.format as fmt
 import torch
 import yaml
 from numba import njit, prange
@@ -58,7 +57,7 @@ class Interpolator:
     Experiment : High-level interface that manages multiple interpolators.
     """
 
-    def __init__(self, root_folder: Union[str, Path]) -> None:
+    def __init__(self, root_folder: str | Path) -> None:
         self.root_folder = Path(root_folder)
         self.start_time = None
         self.end_time = None
@@ -88,8 +87,8 @@ class Interpolator:
 
     @staticmethod
     def create(
-        root_folder: Union[str, Path], cache_data: bool = False, **kwargs
-    ) -> "Interpolator":
+        root_folder: str | Path, cache_data: bool = False, **kwargs
+    ) -> Interpolator:
         """Factory method to create the appropriate interpolator for a modality.
 
         Reads the ``meta.yml`` file in the folder to determine the modality type
@@ -128,10 +127,18 @@ class Interpolator:
                     root_folder, cache_data=cache_data, **kwargs
                 )
         elif modality == "screen":
-            number_channels = meta_data.get("number_channels", 1)
-            image_names = meta_data.get("image_names", False)
+            use_stimuli_names = kwargs.pop(
+                "use_stimuli_names", meta_data.get("use_stimuli_names", False)
+            )
+            number_channels = kwargs.pop(
+                "number_channels", meta_data.get("number_channels", 1)
+            )
             return ScreenInterpolator(
-                root_folder, cache_data, number_channels, image_names, **kwargs
+                root_folder,
+                cache_data=cache_data,
+                use_stimuli_names=use_stimuli_names,
+                number_channels=number_channels,
+                **kwargs,
             )
         elif modality == "time_interval":
             return TimeIntervalInterpolator(
@@ -203,7 +210,7 @@ class SequenceInterpolator(Interpolator):
 
     def __init__(
         self,
-        root_folder: Union[str, Path],
+        root_folder: str | Path,
         cache_data: bool = False,  # already cached, put it here for consistency
         keep_nans: bool = False,
         interpolation_mode: str = "nearest_neighbor",
@@ -377,7 +384,7 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
 
     def __init__(
         self,
-        root_folder: Union[str, Path],
+        root_folder: str | Path,
         cache_data: bool = False,  # already cached, put it here for consistency
         keep_nans: bool = False,
         interpolation_mode: str = "nearest_neighbor",
@@ -528,16 +535,15 @@ class ScreenInterpolator(Interpolator):
 
     def __init__(
         self,
-        root_folder: Union[str, Path],
-        cache_data: bool = False,  # New parameter
-        number_channels: int = 1,
-        image_names: bool = False,
+        root_folder: str | Path,
+        cache_data: bool = False,
         rescale: bool = False,
-        rescale_size: typing.Optional[tuple[int, int]] = None,
-        device: str = "cpu",
-        number_threads_decoding: int = 1,
+        rescale_size: tuple[int, int] | None = None,
         normalize: bool = False,
         use_stimuli_names: bool = False,
+        number_channels: int = 1,
+        device: str = "cpu",
+        number_threads_decoding: int = 1,
         **kwargs,
     ) -> None:
         super().__init__(root_folder)
@@ -546,11 +552,11 @@ class ScreenInterpolator(Interpolator):
         self.end_time = self.timestamps[-1]
         self.valid_interval = TimeInterval(self.start_time, self.end_time)
         self.rescale = rescale
-        self.image_names = image_names
+        self.cache_data = cache_data  # Store the cache preference
+        self.use_stimuli_names = use_stimuli_names
+        self.number_channels = number_channels
         self.device = device
         self.number_threads_decoding = number_threads_decoding
-        self.number_channels = number_channels
-        self.cache_trials = cache_data  # Store the cache preference
         self._parse_trials()
 
         # create mapping from image index to file index
@@ -637,13 +643,16 @@ class ScreenInterpolator(Interpolator):
         # 1. Create a dictionary to cache shared decoders
         shared_decoders = {}
 
-        for key, metadata in zip(keys, metadatas):
+        for key, metadata in zip(keys, metadatas, strict=True):
             file_format = metadata.get("file_format", ".npy")
 
-            if self.image_names:
-                image_name = metadata.get("image_name")
+            if self.use_stimuli_names:
+                stimulus_name = metadata.get("stimulus_name")
+                assert (
+                    stimulus_name is not None
+                ), f"stimulus_name is required in metadata when use_stimuli_names is True, but not found for key: {key}"
                 data_file_name = (
-                    self.root_folder / "data" / f"{image_name}{file_format}"
+                    self.root_folder / "data" / f"{stimulus_name}{file_format}"
                 )
             else:
                 data_file_name = self.root_folder / "data" / f"{key}{file_format}"
@@ -653,7 +662,6 @@ class ScreenInterpolator(Interpolator):
             if file_format in [".mp4", ".avi", ".mov"]:
                 if data_file_name not in shared_decoders:
                     # Initialize the decoder only once per unique file
-                    # Assuming ScreenTrial.create or a helper can return just a decoder
                     if self.device == "cuda":
                         # setting backend to beta is recommended for faster performance in torchcodec docs
                         with set_cuda_backend("beta"):
@@ -677,13 +685,13 @@ class ScreenInterpolator(Interpolator):
                 ScreenTrial.create(
                     data_file_name,
                     metadata,
-                    cache_data=self.cache_trials,
+                    cache_data=self.cache_data,
                     encoded=metadata.get("encoded"),
                     shared_decoder=decoder_to_use,
                 )
             )
 
-    def _initialize_decoder(self, data_file_name: Union[str, Path]):
+    def _initialize_decoder(self, data_file_name: str | Path):
         decoder = VideoDecoder(
             str(data_file_name),
             num_ffmpeg_threads=self.number_threads_decoding,
@@ -900,7 +908,7 @@ class TimeIntervalInterpolator(Interpolator):
     """
 
     def __init__(
-        self, root_folder: Union[str, Path], cache_data: bool = False, **kwargs
+        self, root_folder: str | Path, cache_data: bool = False, **kwargs
     ):
         super().__init__(root_folder)
         self.cache_data = cache_data
@@ -1016,8 +1024,8 @@ class ScreenTrial:
         meta_data: dict,
         cache_data: bool = False,
         encoded: bool = False,
-        shared_decoder: Optional[VideoDecoder] = None,
-    ) -> "ScreenTrial":
+        shared_decoder: VideoDecoder | None = None,
+    ) -> ScreenTrial:
         modality = meta_data.get("modality")
         assert modality is not None
         class_name = modality.lower().capitalize() + "Trial"
@@ -1060,7 +1068,7 @@ class ImageTrial(ScreenTrial):
 
     def __init__(
         self,
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data,
         cache_data: bool = False,
     ) -> None:
@@ -1077,7 +1085,7 @@ class ImageTrial(ScreenTrial):
 class EncodedImageTrial(ScreenTrial):
     def __init__(
         self,
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data,
         cache_data: bool = False,
     ) -> None:
@@ -1105,7 +1113,7 @@ class VideoTrial(ScreenTrial):
 
     def __init__(
         self,
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data,
         cache_data: bool = False,
     ) -> None:
@@ -1122,7 +1130,7 @@ class VideoTrial(ScreenTrial):
 class EncodedVideoTrial(ScreenTrial):
     def __init__(
         self,
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data,
         shared_decoder: VideoDecoder,
         cache_data: bool = False,
@@ -1176,7 +1184,7 @@ class BlankTrial(ScreenTrial):
 
     def __init__(
         self,
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data,
         cache_data: bool = False,
     ) -> None:
@@ -1201,7 +1209,7 @@ class InvalidTrial(ScreenTrial):
 
     def __init__(
         self,
-        data_file_name: Union[str, Path],
+        data_file_name: str | Path,
         meta_data,
         cache_data: bool = False,
     ) -> None:
@@ -1312,7 +1320,7 @@ class SpikeInterpolator(Interpolator):
 
     def __init__(
         self,
-        root_folder: Union[str, Path],
+        root_folder: str | Path,
         cache_data: bool = False,
         interpolation_window: float = 0.3,
         interpolation_align: str = "center",
