@@ -580,14 +580,22 @@ class ScreenInterpolator(Interpolator):
         self.mean = np.load(self.root_folder / "meta/means.npy")
         self.std = np.load(self.root_folder / "meta/stds.npy")
         if self.rescale:
-            self.mean = self.rescale_frames(self.mean.T).T
-            self.std = self.rescale_frames(self.std.T).T
+            self.mean = self._rescale_image(self.mean)
+            self.std = self._rescale_image(self.std)
+        # compare (H, W) only; statistics may carry a trailing channel axis
+        image_size = tuple(self._image_size)
         assert (
-            self.mean.shape == self._image_size
-        ), f"mean size is different: {self.mean.shape} vs {self._image_size}"
+            self.mean.shape[:2] == image_size
+        ), f"mean size is different: {self.mean.shape} vs {image_size}"
         assert (
-            self.std.shape == self._image_size
-        ), f"std size is different: {self.std.shape} vs {self._image_size}"
+            self.std.shape[:2] == image_size
+        ), f"std size is different: {self.std.shape} vs {image_size}"
+
+    def _rescale_image(self, image: np.ndarray) -> np.ndarray:
+        """Rescale a single (H, W) or (H, W, C) array via ``rescale_frames``."""
+        frames = image[np.newaxis] if image.ndim == 3 else image[np.newaxis, ..., None]
+        rescaled = self.rescale_frames(frames)[0]
+        return rescaled if image.ndim == 3 else rescaled[..., 0]
 
     def normalize_data(self, data):
         return (data - self.mean) / self.std

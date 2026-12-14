@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 import pytest
 
@@ -125,3 +126,71 @@ def test_nearest_neighbor_interpolation_default_return_valid():
         assert np.array_equal(
             result, interp
         ), "Data from default (no return_valid) should match data from return_valid=True"
+
+
+# Target (H, W) with a different aspect ratio than the 32x48 test frames, so a
+# swapped H/W in the resize call changes the output shape.
+RESCALE_SIZE = [16, 40]
+
+
+@pytest.mark.parametrize("storage", ["npy", "lossless"])
+@pytest.mark.parametrize("frame_shape, number_channels", CHANNEL_CONFIGS)
+def test_rescale(storage, frame_shape, number_channels):
+    with create_screen_data(
+        duration=10,
+        frame_shape=frame_shape,
+        fps=10.0,
+        image_frame_count=10,
+        num_videos=2,
+        storage=storage,
+    ) as (timestamps, frames):
+        interp_obj = Interpolator.create(
+            SCREEN_ROOT,
+            number_channels=number_channels,
+            rescale=True,
+            rescale_size=RESCALE_SIZE,
+        )
+        times = timestamps[:-1] + 0.4 / 10.0
+        interp = interp_obj.interpolate(times=times)
+
+        h, w = RESCALE_SIZE
+        reference = np.stack(
+            [
+                cv2.resize(f.astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
+                for f in frames[: len(times)]
+            ]
+        )
+        expected = _to_tchw(reference, number_channels)
+
+        assert interp.shape == (len(times), number_channels, h, w)
+        np.testing.assert_allclose(interp, expected, atol=1e-4)
+
+
+@pytest.mark.parametrize("rescale", [False, True])
+def test_normalize_init(rescale):
+    with create_screen_data(
+        duration=10, fps=10.0, image_frame_count=10, num_videos=1
+    ) as (_, frames):
+        mean = frames.mean(axis=0).astype(np.float32)  # (H, W)
+        std = frames.std(axis=0).astype(np.float32)
+        np.save(SCREEN_ROOT / "meta" / "means.npy", mean)
+        np.save(SCREEN_ROOT / "meta" / "stds.npy", std)
+
+        interp_obj = Interpolator.create(
+            SCREEN_ROOT,
+            normalize=True,
+            rescale=rescale,
+            rescale_size=RESCALE_SIZE if rescale else None,
+        )
+        assert isinstance(interp_obj, ScreenInterpolator)
+
+        expected_size = tuple(RESCALE_SIZE) if rescale else mean.shape
+        assert interp_obj.mean.shape == expected_size
+        assert interp_obj.std.shape == expected_size
+        if rescale:
+            h, w = RESCALE_SIZE
+            np.testing.assert_allclose(
+                interp_obj.mean,
+                cv2.resize(mean, (w, h), interpolation=cv2.INTER_AREA),
+                atol=1e-4,
+            )
