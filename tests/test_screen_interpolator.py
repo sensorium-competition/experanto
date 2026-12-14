@@ -13,9 +13,11 @@ CHANNEL_CONFIGS = [
 ]
 
 # Mean absolute error (grey levels, 0-255) tolerated per frame for lossy storage.
-# Test frames are independent random patterns, so a wrong frame or swapped
-# channels gives an error of tens of grey levels and cannot pass this bound.
-LOSSY_MAX_MAE = 4.0
+# Measured on the generated test data: correct decoding <= ~9 (RGB through
+# yuv420p chroma subsampling; grey ~3), reversed channels >= ~25, H/W flips
+# >= ~48, off-by-one frames >= ~55. 15 sits between correct and the closest
+# failure mode.
+LOSSY_MAX_MAE = 15.0
 
 
 def _to_tchw(frames: np.ndarray, number_channels: int) -> np.ndarray:

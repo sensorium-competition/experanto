@@ -11,7 +11,6 @@ from typing import cast
 
 import cv2
 import numpy as np
-import torch
 import yaml
 from numba import njit, prange
 from scipy.ndimage import gaussian_filter1d
@@ -696,6 +695,7 @@ class ScreenInterpolator(Interpolator):
             str(data_file_name),
             num_ffmpeg_threads=self.number_threads_decoding,
             device=self.device,
+            dimension_order="NHWC",  # decoded frames are (T, H, W, C), RGB
         )
         return decoder
 
@@ -907,9 +907,7 @@ class TimeIntervalInterpolator(Interpolator):
       *i*-th valid time falls within any interval for the *j*-th label.
     """
 
-    def __init__(
-        self, root_folder: str | Path, cache_data: bool = False, **kwargs
-    ):
+    def __init__(self, root_folder: str | Path, cache_data: bool = False, **kwargs):
         super().__init__(root_folder)
         self.cache_data = cache_data
 
@@ -1167,16 +1165,10 @@ class EncodedVideoTrial(ScreenTrial):
         if frame_indices is None:
             frame_indices = np.arange(self.num_frames)
 
-        frames = self.video_decoder.get_frames_at(
-            torch.from_numpy(frame_indices)
-        ).data  # T,C,H,W (BGR), CPU or GPU
-        # BGR → RGB not using cv2 to keep support for gpu tensors
-        frames = frames[:, [2, 1, 0], ...].permute(0, 2, 3, 1).contiguous()  # T,H,W,C
+        # (T, H, W, C), RGB, on the decoder's device (see _initialize_decoder)
+        frames = self.video_decoder.get_frames_at(frame_indices.tolist()).data
         # Since Cuda context cannot be forked we keep entire interpolation on CPU
-        if frames.is_cuda:
-            frames = frames.cpu()
-
-        return frames.numpy()
+        return frames.cpu().numpy()
 
 
 class BlankTrial(ScreenTrial):
