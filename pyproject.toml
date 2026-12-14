@@ -18,11 +18,14 @@ dependencies = [
     "Pillow==11.2.1",
     "PyYAML==6.0.2",
     "torch==2.9.0",
-    "torchcodec==0.9",
     "torchvision==0.24.0",
 ]
 
 [project.optional-dependencies]
+# Encoded video (.mp4/.avi/.mov); needs a system FFmpeg supported by torchcodec.
+video = [
+    "torchcodec==0.9",
+]
 dev = [
     "pytest==8.3.5",
     "pytest-cov>=7.0.0",

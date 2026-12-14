@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import cv2
 import numpy as np
 import pytest
@@ -273,3 +276,37 @@ def test_format_data_rgba():
 def test_format_data_invalid(shape, has_time_axis, number_channels):
     with pytest.raises(ValueError):
         format_data(np.zeros(shape, dtype=np.float32), has_time_axis, number_channels)
+
+
+# --- torchcodec is optional ----------------------------------------------------
+
+
+def test_import_does_not_load_torchcodec():
+    code = (
+        "import sys, experanto, experanto.interpolators, experanto.datasets, "
+        "experanto.dataloaders; "
+        "assert 'torchcodec' not in sys.modules, 'torchcodec imported eagerly'"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.fixture
+def without_torchcodec(monkeypatch):
+    """Make `import torchcodec...` fail as if it were not installed."""
+    for name in list(sys.modules):
+        if name == "torchcodec" or name.startswith("torchcodec."):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "torchcodec", None)
+    monkeypatch.setitem(sys.modules, "torchcodec.decoders", None)
+
+
+def test_npy_screen_data_without_torchcodec(without_torchcodec):
+    with create_screen_data(storage="npy") as (timestamps, frames):
+        interp = Interpolator.create(SCREEN_ROOT).interpolate(timestamps[:-1] + 0.04)
+        np.testing.assert_array_equal(interp, _to_tchw(frames[:-1], 1))
+
+
+def test_encoded_video_without_torchcodec_raises(without_torchcodec):
+    with create_screen_data(storage="lossless") as _:
+        with pytest.raises(ImportError, match=r"experanto\[video\]"):
+            Interpolator.create(SCREEN_ROOT)

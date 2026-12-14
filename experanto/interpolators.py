@@ -7,18 +7,42 @@ import re
 import warnings
 from abc import abstractmethod
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import cv2
 import numpy as np
 import yaml
 from numba import njit, prange
 from scipy.ndimage import gaussian_filter1d
-from torchcodec.decoders import VideoDecoder, set_cuda_backend
 
 from .intervals import TimeInterval
 
+if TYPE_CHECKING:
+    from torchcodec.decoders import VideoDecoder
+
 logger = logging.getLogger(__name__)
+
+VIDEO_FILE_FORMATS = (".mp4", ".avi", ".mov")
+
+
+def _import_torchcodec():
+    """Import torchcodec on first use.
+
+    torchcodec is an optional dependency (``pip install experanto[video]``)
+    that needs a system FFmpeg; it is only required for encoded video.
+    """
+    try:
+        import torchcodec.decoders
+    except (ImportError, RuntimeError, OSError) as e:
+        # torchcodec raises RuntimeError if its FFmpeg libraries cannot be loaded
+        raise ImportError(
+            "Decoding encoded video requires torchcodec and a compatible FFmpeg "
+            "installation. Install it with `pip install experanto[video]`; see "
+            "https://github.com/pytorch/torchcodec#installing-torchcodec for the "
+            f"supported FFmpeg and PyTorch versions. Original error: {e}"
+        ) from e
+    return torchcodec.decoders
+
 
 # ITU-R BT.601 luma weights for RGB -> grayscale (same as cv2)
 LUMA_WEIGHTS = np.array([0.299, 0.587, 0.114], dtype=np.float32)
@@ -669,19 +693,12 @@ class ScreenInterpolator(Interpolator):
 
             # 2. Logic to handle shared video decoders
             decoder_to_use = None
-            if file_format in [".mp4", ".avi", ".mov"]:
+            if file_format in VIDEO_FILE_FORMATS:
                 if data_file_name not in shared_decoders:
                     # Initialize the decoder only once per unique file
-                    if self.device == "cuda":
-                        # setting backend to beta is recommended for faster performance in torchcodec docs
-                        with set_cuda_backend("beta"):
-                            shared_decoders[data_file_name] = self._initialize_decoder(
-                                data_file_name
-                            )
-                    else:
-                        shared_decoders[data_file_name] = self._initialize_decoder(
-                            data_file_name
-                        )
+                    shared_decoders[data_file_name] = self._initialize_decoder(
+                        data_file_name
+                    )
 
                 decoder_to_use = shared_decoders[data_file_name]
 
@@ -701,14 +718,22 @@ class ScreenInterpolator(Interpolator):
                 )
             )
 
-    def _initialize_decoder(self, data_file_name: str | Path):
-        decoder = VideoDecoder(
-            str(data_file_name),
-            num_ffmpeg_threads=self.number_threads_decoding,
-            device=self.device,
-            dimension_order="NHWC",  # decoded frames are (T, H, W, C), RGB
-        )
-        return decoder
+    def _initialize_decoder(self, data_file_name: str | Path) -> VideoDecoder:
+        decoders = _import_torchcodec()
+
+        def make_decoder():
+            return decoders.VideoDecoder(
+                str(data_file_name),
+                num_ffmpeg_threads=self.number_threads_decoding,
+                device=self.device,
+                dimension_order="NHWC",  # decoded frames are (T, H, W, C), RGB
+            )
+
+        if self.device == "cuda":
+            # the beta CUDA backend is recommended for performance in the torchcodec docs
+            with decoders.set_cuda_backend("beta"):
+                return make_decoder()
+        return make_decoder()
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
