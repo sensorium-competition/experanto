@@ -7,7 +7,7 @@ import re
 import warnings
 from abc import abstractmethod
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import cv2
 import numpy as np
@@ -17,7 +17,93 @@ from scipy.ndimage import gaussian_filter1d
 
 from .intervals import TimeInterval
 
+if TYPE_CHECKING:
+    from torchcodec.decoders import VideoDecoder
+
 logger = logging.getLogger(__name__)
+
+VIDEO_FILE_FORMATS = (".mp4", ".avi", ".mov")
+
+
+def _import_torchcodec():
+    """Import torchcodec on first use.
+
+    torchcodec is an optional dependency (``pip install experanto[video]``)
+    that needs a system FFmpeg; it is only required for encoded video.
+    """
+    try:
+        import torchcodec.decoders
+    except (ImportError, RuntimeError, OSError) as e:
+        # torchcodec raises RuntimeError if its FFmpeg libraries cannot be loaded
+        raise ImportError(
+            "Decoding encoded video requires torchcodec and a compatible FFmpeg "
+            "installation. Install it with `pip install experanto[video]`; see "
+            "https://github.com/pytorch/torchcodec#installing-torchcodec for the "
+            f"supported FFmpeg and PyTorch versions. Original error: {e}"
+        ) from e
+    return torchcodec.decoders
+
+
+class VideoDecoderPool:
+    """Per-process cache of torchcodec decoders, one per video file.
+
+    A decoder holds an open file handle and FFmpeg state that must not cross a
+    process boundary: forked DataLoader workers would share the parent's file
+    offset and corrupt each other's reads, and a pickled decoder (spawn,
+    forkserver) is unusable. Decoders are therefore created lazily in the
+    process that uses them, decoders inherited through fork are discarded, and
+    pickling drops them. Within a process, trials of the same file share one
+    decoder.
+    """
+
+    def __init__(self, device: str = "cpu", num_threads: int = 1) -> None:
+        self.device = device
+        self.num_threads = num_threads
+        self._decoders: dict[str, VideoDecoder] = {}
+        self._pid = os.getpid()
+
+    def get(self, path: str | Path) -> VideoDecoder:
+        if self._pid != os.getpid():  # inherited through fork
+            self._decoders = {}
+            self._pid = os.getpid()
+        key = str(path)
+        decoder = self._decoders.get(key)
+        if decoder is None:
+            decoder = self._decoders[key] = self._create(key)
+        return decoder
+
+    def _create(self, path: str) -> VideoDecoder:
+        decoders = _import_torchcodec()
+
+        def make_decoder():
+            return decoders.VideoDecoder(
+                path,
+                num_ffmpeg_threads=self.num_threads,
+                device=self.device,
+                dimension_order="NHWC",  # decoded frames are (T, H, W, C), RGB
+            )
+
+        if self.device == "cuda":
+            # the beta CUDA backend is recommended for performance in the torchcodec docs
+            with decoders.set_cuda_backend("beta"):
+                return make_decoder()
+        return make_decoder()
+
+    def clear(self) -> None:
+        self._decoders = {}
+
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state["_decoders"] = {}
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self._pid = os.getpid()
+
+
+# ITU-R BT.601 luma weights for RGB -> grayscale (same as cv2)
+LUMA_WEIGHTS = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
 
 class Interpolator:
@@ -55,7 +141,7 @@ class Interpolator:
     Experiment : High-level interface that manages multiple interpolators.
     """
 
-    def __init__(self, root_folder: str) -> None:
+    def __init__(self, root_folder: str | Path) -> None:
         self.root_folder = Path(root_folder)
         self.start_time = None
         self.end_time = None
@@ -84,7 +170,9 @@ class Interpolator:
         self.close()
 
     @staticmethod
-    def create(root_folder: str, cache_data: bool = False, **kwargs) -> Interpolator:
+    def create(
+        root_folder: str | Path, cache_data: bool = False, **kwargs
+    ) -> Interpolator:
         """Factory method to create the appropriate interpolator for a modality.
 
         Reads the ``meta.yml`` file in the folder to determine the modality type
@@ -126,10 +214,14 @@ class Interpolator:
             use_stimuli_names = kwargs.pop(
                 "use_stimuli_names", meta_data.get("use_stimuli_names", False)
             )
+            number_channels = kwargs.pop(
+                "number_channels", meta_data.get("number_channels", 1)
+            )
             return ScreenInterpolator(
                 root_folder,
                 cache_data=cache_data,
                 use_stimuli_names=use_stimuli_names,
+                number_channels=number_channels,
                 **kwargs,
             )
         elif modality == "time_interval":
@@ -202,7 +294,7 @@ class SequenceInterpolator(Interpolator):
 
     def __init__(
         self,
-        root_folder: str,
+        root_folder: str | Path,
         cache_data: bool = False,  # already cached, put it here for consistency
         keep_nans: bool = False,
         interpolation_mode: str = "nearest_neighbor",
@@ -376,7 +468,7 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
 
     def __init__(
         self,
-        root_folder: str,
+        root_folder: str | Path,
         cache_data: bool = False,  # already cached, put it here for consistency
         keep_nans: bool = False,
         interpolation_mode: str = "nearest_neighbor",
@@ -508,8 +600,26 @@ class ScreenInterpolator(Interpolator):
         If True, normalizes frames using stored mean/std statistics.
     use_stimuli_names : bool, default=False
         If True, uses ``stimulus_name`` from metadata to locate data files instead of trial keys.
+    number_channels : int, default=1
+        Channels of the output frames. Single-channel data is repeated, RGB(A)
+        data is converted to luma for ``number_channels=1``.
+    device : str, default="cpu"
+        Device for decoding encoded video (``"cpu"`` or ``"cuda"``). Frames are
+        returned as numpy arrays on the CPU either way. With ``"cuda"``, decode
+        in the main process (``num_workers=0``): each DataLoader worker would
+        need its own CUDA context.
+    number_threads_decoding : int, default=1
+        FFmpeg threads per video decoder.
     **kwargs
         Additional keyword arguments (ignored).
+
+    Notes
+    -----
+    Encoded video is decoded with torchcodec (``pip install experanto[video]``).
+    Decoders are created lazily, once per process and video file, so the
+    interpolator can be used in DataLoader workers with any start method
+    (see ``VideoDecoderPool``). Use ``persistent_workers=True`` to keep them
+    open across epochs.
 
     Attributes
     ----------
@@ -527,12 +637,15 @@ class ScreenInterpolator(Interpolator):
 
     def __init__(
         self,
-        root_folder: str,
+        root_folder: str | Path,
         cache_data: bool = False,
         rescale: bool = False,
         rescale_size: tuple[int, int] | None = None,
         normalize: bool = False,
         use_stimuli_names: bool = False,
+        number_channels: int = 1,
+        device: str = "cpu",
+        number_threads_decoding: int = 1,
         **kwargs,
     ) -> None:
         super().__init__(root_folder)
@@ -543,6 +656,10 @@ class ScreenInterpolator(Interpolator):
         self.rescale = rescale
         self.cache_data = cache_data  # Store the cache preference
         self.use_stimuli_names = use_stimuli_names
+        self.number_channels = number_channels
+        self.device = device
+        self.number_threads_decoding = number_threads_decoding
+        self._decoder_pool = VideoDecoderPool(device, number_threads_decoding)
         self._parse_trials()
 
         # create mapping from image index to file index
@@ -567,14 +684,22 @@ class ScreenInterpolator(Interpolator):
         self.mean = np.load(self.root_folder / "meta/means.npy")
         self.std = np.load(self.root_folder / "meta/stds.npy")
         if self.rescale:
-            self.mean = self.rescale_frame(self.mean.T).T
-            self.std = self.rescale_frame(self.std.T).T
+            self.mean = self._rescale_image(self.mean)
+            self.std = self._rescale_image(self.std)
+        # compare (H, W) only; statistics may carry a trailing channel axis
+        image_size = tuple(self._image_size)
         assert (
-            self.mean.shape == self._image_size
-        ), f"mean size is different: {self.mean.shape} vs {self._image_size}"
+            self.mean.shape[:2] == image_size
+        ), f"mean size is different: {self.mean.shape} vs {image_size}"
         assert (
-            self.std.shape == self._image_size
-        ), f"std size is different: {self.std.shape} vs {self._image_size}"
+            self.std.shape[:2] == image_size
+        ), f"std size is different: {self.std.shape} vs {image_size}"
+
+    def _rescale_image(self, image: np.ndarray) -> np.ndarray:
+        """Rescale a single (H, W) or (H, W, C) array via ``rescale_frames``."""
+        frames = image[np.newaxis] if image.ndim == 3 else image[np.newaxis, ..., None]
+        rescaled = self.rescale_frames(frames)[0]
+        return rescaled if image.ndim == 3 else rescaled[..., 0]
 
     def normalize_data(self, data):
         return (data - self.mean) / self.std
@@ -627,16 +752,38 @@ class ScreenInterpolator(Interpolator):
         metadatas, keys = self.read_combined_meta()
 
         for key, metadata in zip(keys, metadatas, strict=True):
+            file_format = metadata.get("file_format", ".npy")
+
             if self.use_stimuli_names:
                 stimulus_name = metadata.get("stimulus_name")
                 assert (
                     stimulus_name is not None
                 ), f"stimulus_name is required in metadata when use_stimuli_names is True, but not found for key: {key}"
-                data_file_name = self.root_folder / "data" / f"{stimulus_name}.npy"
+                data_file_name = (
+                    self.root_folder / "data" / f"{stimulus_name}{file_format}"
+                )
             else:
-                data_file_name = self.root_folder / "data" / f"{key}.npy"
+                data_file_name = self.root_folder / "data" / f"{key}{file_format}"
+
+            if file_format in VIDEO_FILE_FORMATS:
+                # Decoders are created lazily per process (see VideoDecoderPool);
+                # fail fast here on what would otherwise only surface later.
+                _import_torchcodec()
+                if not data_file_name.exists():
+                    raise FileNotFoundError(f"Video file not found: {data_file_name}")
+            elif file_format not in [".npy", ".jpg", ".png"]:
+                raise ValueError(
+                    f"Unsupported file format: {file_format} for file: {data_file_name}"
+                )
+
             self.trials.append(
-                ScreenTrial.create(data_file_name, metadata, cache_data=self.cache_data)
+                ScreenTrial.create(
+                    data_file_name,
+                    metadata,
+                    cache_data=self.cache_data,
+                    encoded=metadata.get("encoded"),
+                    decoder_pool=self._decoder_pool,
+                )
             )
 
     def interpolate(
@@ -657,31 +804,74 @@ class ScreenInterpolator(Interpolator):
 
         # Go through files, load them and extract all frames
         unique_file_idx = np.unique(data_file_idx)
-        out = np.zeros([len(valid_times)] + list(self._image_size), dtype=np.float32)
+        out = np.zeros(
+            [len(valid_times)] + list(self._image_size) + [self.number_channels],
+            dtype=np.float32,
+        )
+
         for u_idx in unique_file_idx:
-            data = self.trials[u_idx].get_data()
-            # TODO: establish convention of dimensons for time/channels. Then we can remove this
-            # TODO: revisit this for on the fly decoding
-            if ((len(data.shape) == 2) or (data.shape[-1] == 3)) and (
-                len(data.shape) < 4
-            ):
-                data = np.expand_dims(data, axis=0)
+            current_trial = self.trials[u_idx]
             idx_for_this_file = np.where(self._data_file_idx[idx] == u_idx)
+            frame_indices = idx[idx_for_this_file] - self._first_frame_idx[u_idx]
+
+            # (len(frame_indices), H, W, number_channels)
+            data = self.format_data(
+                current_trial.get_frames(frame_indices), self.number_channels
+            )
+
             if self.rescale:
-                orig_size = data[idx[idx_for_this_file] - self._first_frame_idx[u_idx]]
-                out[idx_for_this_file] = np.stack(
-                    [
-                        self.rescale_frame(np.asarray(frame, dtype=np.float32).T).T
-                        for frame in orig_size
-                    ]
-                )
+                out[idx_for_this_file] = self.rescale_frames(data)
+
             else:
-                out[idx_for_this_file] = data[
-                    idx[idx_for_this_file] - self._first_frame_idx[u_idx]
-                ]
+                out[idx_for_this_file] = data
+
+        out = out.transpose(
+            0, 3, 1, 2
+        )  # transform into (T, C, H, W) after finishing with Cv2 operation
         return (out, valid) if return_valid else out
 
-    def rescale_frame(self, frame: np.ndarray) -> np.ndarray:
+    @staticmethod
+    def format_data(data: np.ndarray, number_channels: int) -> np.ndarray:
+        """Bring frames ``(T, H, W)`` or ``(T, H, W, C)``, as returned by
+        ``ScreenTrial.get_frames``, into shape ``(T, H, W, number_channels)``.
+
+        Channel conversion to ``number_channels``:
+
+        - ``C == number_channels``: unchanged
+        - ``C == 1``: repeated
+        - ``C == 4`` to 3: alpha channel dropped
+        - ``C`` in (3, 4) to 1: BT.601 luma of RGB, as float32; data whose
+          colour channels are all equal (stacked grayscale) is passed through
+          exactly
+
+        Any other combination raises ``ValueError``.
+        """
+        if data.ndim not in (3, 4):
+            raise ValueError(f"Expected frames (T, H, W[, C]), got shape {data.shape}")
+        if data.ndim == 3:
+            data = data[..., np.newaxis]
+
+        channels = data.shape[-1]
+        if channels == number_channels:
+            return data
+        if channels == 1:
+            return np.repeat(data, number_channels, axis=-1)
+        if channels == 4 and number_channels in (1, 3):
+            data, channels = data[..., :3], 3  # drop alpha
+            if number_channels == 3:
+                return data
+        if channels == 3 and number_channels == 1:
+            if np.array_equal(data[..., 0], data[..., 1]) and np.array_equal(
+                data[..., 1], data[..., 2]
+            ):
+                return data[..., :1]  # stacked grayscale, exact
+            return (data.astype(np.float32) @ LUMA_WEIGHTS)[..., np.newaxis]
+        raise ValueError(
+            f"Cannot convert data with {channels} channels to "
+            f"number_channels={number_channels}"
+        )
+
+    def rescale_frames(self, data: np.ndarray) -> np.ndarray:
         """Rescale frame to the configured image size.
 
         Parameters
@@ -694,12 +884,33 @@ class ScreenInterpolator(Interpolator):
         np.ndarray
             Rescaled image as float32.
         """
-        return cv2.resize(frame, self._image_size, interpolation=cv2.INTER_AREA).astype(
-            np.float32
+        data = data.astype(np.float32, copy=False)
+
+        return np.stack(
+            [
+                (
+                    cv2.resize(
+                        frame,
+                        tuple(np.flip(self._image_size)),
+                        interpolation=cv2.INTER_AREA,
+                    )[:, :, np.newaxis]
+                    if frame.shape[2] == 1
+                    else cv2.resize(
+                        frame,
+                        tuple(np.flip(self._image_size)),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                )
+                for frame in data
+            ],
+            axis=0,
         )
 
     def close(self) -> None:
         super().close()
+
+        if hasattr(self, "_decoder_pool"):
+            self._decoder_pool.clear()
 
         if hasattr(self, "trials"):
             for trial in self.trials:
@@ -756,7 +967,7 @@ class TimeIntervalInterpolator(Interpolator):
       *i*-th valid time falls within any interval for the *j*-th label.
     """
 
-    def __init__(self, root_folder: str, cache_data: bool = False, **kwargs):
+    def __init__(self, root_folder: str | Path, cache_data: bool = False, **kwargs):
         super().__init__(root_folder)
         self.cache_data = cache_data
 
@@ -845,6 +1056,9 @@ class ScreenTrial:
         If True, loads and caches data on initialization.
     """
 
+    #: True if get_data returns (T, H, W[, C]); False for a single (H, W[, C]) frame
+    has_time_axis: bool = True
+
     def __init__(
         self,
         data_file_name: str | Path,
@@ -870,12 +1084,30 @@ class ScreenTrial:
         data_file_name: str | Path,
         meta_data: dict,
         cache_data: bool = False,
+        encoded: bool = False,
+        decoder_pool: VideoDecoderPool | None = None,
     ) -> ScreenTrial:
         modality = meta_data.get("modality")
         assert modality is not None
         class_name = modality.lower().capitalize() + "Trial"
+
+        if encoded and modality in ("image", "video"):
+            class_name = "Encoded" + class_name
+
         assert class_name in globals(), f"Unknown modality: {modality}"
-        return globals()[class_name](data_file_name, meta_data, cache_data=cache_data)
+        cls = globals()[class_name]
+
+        # Only EncodedVideoTrials need decoders; encoded images are read with cv2
+        if cls is EncodedVideoTrial:
+            assert decoder_pool is not None, "EncodedVideoTrial needs a decoder_pool"
+            return cls(
+                data_file_name,
+                meta_data,
+                decoder_pool=decoder_pool,
+                cache_data=cache_data,
+            )
+        else:
+            return cls(data_file_name, meta_data, cache_data=cache_data)
 
     def get_data_(self) -> np.ndarray:
         """Base implementation for loading/generating data"""
@@ -887,6 +1119,18 @@ class ScreenTrial:
             return self._cached_data
         return self.get_data_()
 
+    def get_frames(self, frame_indices: np.ndarray) -> np.ndarray:
+        """Frames at ``frame_indices`` (relative to this trial) as
+        ``(len(frame_indices), H, W)`` or ``(len(frame_indices), H, W, C)``.
+
+        Single-frame trials (``has_time_axis = False``) return their frame for
+        every index.
+        """
+        data = self.get_data()
+        if not self.has_time_axis:
+            data = data[np.newaxis]
+        return data[frame_indices]
+
     def get_meta(self, property: str):
         return self._meta_data.get(property)
 
@@ -894,7 +1138,14 @@ class ScreenTrial:
 class ImageTrial(ScreenTrial):
     """Trial containing a single static image."""
 
-    def __init__(self, data_file_name, meta_data, cache_data: bool = False) -> None:
+    has_time_axis = False
+
+    def __init__(
+        self,
+        data_file_name: str | Path,
+        meta_data,
+        cache_data: bool = False,
+    ) -> None:
         super().__init__(
             data_file_name,
             meta_data,
@@ -905,10 +1156,46 @@ class ImageTrial(ScreenTrial):
         )
 
 
+class EncodedImageTrial(ScreenTrial):
+    """Trial containing a single image stored as ``.png`` or ``.jpg``, read with
+    OpenCV as RGB."""
+
+    has_time_axis = False
+
+    def __init__(
+        self,
+        data_file_name: str | Path,
+        meta_data,
+        cache_data: bool = False,
+    ) -> None:
+        super().__init__(
+            data_file_name,
+            meta_data,
+            tuple(meta_data.get("image_size")),
+            meta_data.get("first_frame_idx"),
+            1,
+            cache_data=cache_data,
+        )
+
+    def get_data_(self) -> np.ndarray:
+        """Override base implementation to load compressed images"""
+        img = cv2.imread(str(self.data_file_name))  # returns BGR
+        if img is None:
+            raise ValueError(f"Could not read image file: {self.data_file_name}")
+        # Convert BGR to RGB
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        return img
+
+
 class VideoTrial(ScreenTrial):
     """Trial containing a multi-frame video sequence."""
 
-    def __init__(self, data_file_name, meta_data, cache_data: bool = False) -> None:
+    def __init__(
+        self,
+        data_file_name: str | Path,
+        meta_data,
+        cache_data: bool = False,
+    ) -> None:
         super().__init__(
             data_file_name,
             meta_data,
@@ -919,10 +1206,59 @@ class VideoTrial(ScreenTrial):
         )
 
 
+class EncodedVideoTrial(ScreenTrial):
+    """Trial containing a video stored as ``.mp4``, ``.avi`` or ``.mov``.
+
+    Only the requested frames are decoded (unless ``cache_data`` is set), with a
+    decoder from the interpolator's :class:`VideoDecoderPool`.
+    """
+
+    def __init__(
+        self,
+        data_file_name: str | Path,
+        meta_data,
+        decoder_pool: VideoDecoderPool,
+        cache_data: bool = False,
+    ) -> None:
+        # set before super().__init__, which decodes the video if cache_data
+        self._decoder_pool = decoder_pool
+
+        super().__init__(
+            data_file_name,
+            meta_data,
+            tuple(meta_data.get("image_size")),
+            meta_data.get("first_frame_idx"),
+            meta_data.get("num_frames"),
+            cache_data=cache_data,
+        )
+
+    def get_data_(self) -> np.ndarray:
+        """Decode the whole video, (T, H, W, C). Used for caching."""
+        return self._decode(np.arange(self.num_frames))
+
+    def get_frames(self, frame_indices: np.ndarray) -> np.ndarray:
+        """Decode only the requested frames, unless the video is cached."""
+        if self._cached_data is not None:
+            return self._cached_data[frame_indices]
+        return self._decode(frame_indices)
+
+    def _decode(self, frame_indices: np.ndarray) -> np.ndarray:
+        decoder = self._decoder_pool.get(self.data_file_name)
+        # (T, H, W, C), RGB, on the decoder's device (see VideoDecoderPool)
+        frames = decoder.get_frames_at(frame_indices.tolist()).data
+        # Since Cuda context cannot be forked we keep entire interpolation on CPU
+        return frames.cpu().numpy()
+
+
 class BlankTrial(ScreenTrial):
     """Trial containing a blank/gray screen (inter-stimulus interval)."""
 
-    def __init__(self, data_file_name, meta_data, cache_data: bool = False) -> None:
+    def __init__(
+        self,
+        data_file_name: str | Path,
+        meta_data,
+        cache_data: bool = False,
+    ) -> None:
         self.interleave_value = meta_data.get("interleave_value")
 
         super().__init__(
@@ -942,7 +1278,12 @@ class BlankTrial(ScreenTrial):
 class InvalidTrial(ScreenTrial):
     """Placeholder for invalid or corrupted trials."""
 
-    def __init__(self, data_file_name, meta_data, cache_data: bool = False) -> None:
+    def __init__(
+        self,
+        data_file_name: str | Path,
+        meta_data,
+        cache_data: bool = False,
+    ) -> None:
         self.interleave_value = meta_data.get("interleave_value")
 
         super().__init__(
@@ -1050,7 +1391,7 @@ class SpikeInterpolator(Interpolator):
 
     def __init__(
         self,
-        root_folder: str,
+        root_folder: str | Path,
         cache_data: bool = False,
         interpolation_window: float = 0.3,
         interpolation_align: str = "center",

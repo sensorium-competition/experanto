@@ -58,8 +58,8 @@ equal to ``len(times)``, and its shape is modality-dependent:
 
 * **Sequence modalities** (``responses``, ``eye_tracker``, ``treadmill``):
   ``(n_valid, n_signals)``
-* **Screen modality** (``screen``): ``(n_valid, H, W)`` for grayscale stimuli,
-  or ``(n_valid, H, W, C)`` when colour channels are present.
+* **Screen modality** (``screen``): ``(n_valid, C, H, W)``, where ``C`` is the
+  configured ``number_channels`` (1 by default, see :ref:`generating_sample_data`).
 
 Pass ``return_valid=True`` to also receive ``valid``, an **integer index
 array** into the original ``times`` array, such that ``times[valid]`` gives

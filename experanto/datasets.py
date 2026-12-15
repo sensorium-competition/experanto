@@ -14,7 +14,7 @@ import torchvision
 from hydra.utils import instantiate
 from omegaconf import DictConfig, ListConfig
 from torch.utils.data import Dataset
-from torchvision.transforms.v2 import Compose, Lambda, ToTensor
+from torchvision.transforms.v2 import Compose, Lambda
 
 from .configs import DEFAULT_MODALITY_CONFIG
 from .experiment import Experiment
@@ -150,8 +150,6 @@ class ChunkDataset(Dataset):
           sample_stride: 4
           include_blanks: false
           transforms:
-            ToTensor:
-              _target_: torchvision.transforms.ToTensor
             Normalize:
               _target_: torchvision.transforms.Normalize
               mean: 80.0
@@ -379,6 +377,11 @@ class ChunkDataset(Dataset):
         else:
             return torch.from_numpy(x)
 
+    @staticmethod
+    def to_tensor_with_channel(x):
+        """(T, N) array -> (1, T, N) float32 tensor. Replaces deprecated ToTensor (#77)."""
+        return torch.from_numpy(x).float().unsqueeze(0)
+
     def initialize_transforms(self):
         """Initialize data transforms for each device based on modality config."""
         transforms = {}
@@ -395,7 +398,7 @@ class ChunkDataset(Dataset):
 
                 transform_list.insert(0, add_channel)
             else:
-                transform_list: list[Any] = [ToTensor()]
+                transform_list = [Lambda(self.to_tensor_with_channel)]
 
             # Normalization.
             if self.modality_config[device_name].transforms.get("normalization", False):
@@ -781,10 +784,8 @@ class ChunkDataset(Dataset):
             out[device_name] = self.transforms[device_name](data).squeeze(
                 0
             )  # remove dim0 for response/eye_tracker/treadmill
-            # TODO: find better convention for image, video, color, gray channels. This makes the monkey data same as mouse.
+            # The screen interpolator returns (T, C, H, W); the dataset yields (C, T, H, W)
             if device_name == "screen":
-                if out[device_name].shape[-1] == 3:
-                    out[device_name] = out[device_name].permute(0, 3, 1, 2)
                 if out[device_name].shape[0] == chunk_size:
                     out[device_name] = out[device_name].transpose(0, 1)
             # all signals are interpolated for the same times, so no phase shifts adjustment is needed
