@@ -784,10 +784,8 @@ class ChunkDataset(Dataset):
             out[device_name] = self.transforms[device_name](data).squeeze(
                 0
             )  # remove dim0 for response/eye_tracker/treadmill
-            # TODO: find better convention for image, video, color, gray channels. This makes the monkey data same as mouse.
+            # The screen interpolator returns (T, C, H, W); the dataset yields (C, T, H, W)
             if device_name == "screen":
-                if out[device_name].shape[-1] == 3:
-                    out[device_name] = out[device_name].permute(0, 3, 1, 2)
                 if out[device_name].shape[0] == chunk_size:
                     out[device_name] = out[device_name].transpose(0, 1)
             # all signals are interpolated for the same times, so no phase shifts adjustment is needed
