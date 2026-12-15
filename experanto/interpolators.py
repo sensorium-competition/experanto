@@ -763,17 +763,10 @@ class ScreenInterpolator(Interpolator):
             idx_for_this_file = np.where(self._data_file_idx[idx] == u_idx)
             frame_indices = idx[idx_for_this_file] - self._first_frame_idx[u_idx]
 
-            if isinstance(current_trial, EncodedVideoTrial):
-                data = current_trial.get_data(frame_indices=frame_indices)
-            else:
-                data = current_trial.get_data()
-
-            # (T, H, W, number_channels); layout is defined by the trial type
+            # (len(frame_indices), H, W, number_channels)
             data = self.format_data(
-                data, current_trial.has_time_axis, self.number_channels
+                current_trial.get_frames(frame_indices), self.number_channels
             )
-            if not isinstance(current_trial, EncodedVideoTrial):
-                data = data[frame_indices]
 
             if self.rescale:
                 out[idx_for_this_file] = self.rescale_frames(data)
@@ -787,14 +780,9 @@ class ScreenInterpolator(Interpolator):
         return (out, valid) if return_valid else out
 
     @staticmethod
-    def format_data(
-        data: np.ndarray, has_time_axis: bool, number_channels: int
-    ) -> np.ndarray:
-        """Bring trial data into shape ``(T, H, W, number_channels)``.
-
-        The layout is taken from the trial type, not guessed from the shape:
-        trials with a time axis return ``(T, H, W)`` or ``(T, H, W, C)``,
-        single-frame trials (images) return ``(H, W)`` or ``(H, W, C)``.
+    def format_data(data: np.ndarray, number_channels: int) -> np.ndarray:
+        """Bring frames ``(T, H, W)`` or ``(T, H, W, C)``, as returned by
+        ``ScreenTrial.get_frames``, into shape ``(T, H, W, number_channels)``.
 
         Channel conversion to ``number_channels``:
 
@@ -807,12 +795,8 @@ class ScreenInterpolator(Interpolator):
 
         Any other combination raises ``ValueError``.
         """
-        expected_ndim = (3, 4) if has_time_axis else (2, 3)
-        if data.ndim not in expected_ndim:
-            layout = "(T, H, W[, C])" if has_time_axis else "(H, W[, C])"
-            raise ValueError(f"Expected trial data of shape {layout}, got {data.shape}")
-        if not has_time_axis:
-            data = data[np.newaxis]
+        if data.ndim not in (3, 4):
+            raise ValueError(f"Expected frames (T, H, W[, C]), got shape {data.shape}")
         if data.ndim == 3:
             data = data[..., np.newaxis]
 
@@ -1082,6 +1066,18 @@ class ScreenTrial:
             return self._cached_data
         return self.get_data_()
 
+    def get_frames(self, frame_indices: np.ndarray) -> np.ndarray:
+        """Frames at ``frame_indices`` (relative to this trial) as
+        ``(len(frame_indices), H, W)`` or ``(len(frame_indices), H, W, C)``.
+
+        Single-frame trials (``has_time_axis = False``) return their frame for
+        every index.
+        """
+        data = self.get_data()
+        if not self.has_time_axis:
+            data = data[np.newaxis]
+        return data[frame_indices]
+
     def get_meta(self, property: str):
         return self._meta_data.get(property)
 
@@ -1177,23 +1173,17 @@ class EncodedVideoTrial(ScreenTrial):
             cache_data=cache_data,
         )
 
-    def get_data(self, frame_indices) -> np.ndarray:
-        """Overwrite Wrapper to accept Frame Indices"""
+    def get_data_(self) -> np.ndarray:
+        """Decode the whole video, (T, H, W, C). Used for caching."""
+        return self._decode(np.arange(self.num_frames))
+
+    def get_frames(self, frame_indices: np.ndarray) -> np.ndarray:
+        """Decode only the requested frames, unless the video is cached."""
         if self._cached_data is not None:
-            # We index here since cached data contains all frames and EncodedVideoTrial is not indexed in main loop
             return self._cached_data[frame_indices]
-        return self.get_data_(frame_indices)
+        return self._decode(frame_indices)
 
-    def get_data_(self, frame_indices=None) -> np.ndarray:
-        """Override base implementation to load compressed videos"""
-        assert (
-            self._cached_data is None or frame_indices is not None
-        ), "frame_indices must not be None when cached data exists"
-
-        # Frame_indices is only ever None for caching purposes, we then decode entire video and cache it
-        if frame_indices is None:
-            frame_indices = np.arange(self.num_frames)
-
+    def _decode(self, frame_indices: np.ndarray) -> np.ndarray:
         # (T, H, W, C), RGB, on the decoder's device (see _initialize_decoder)
         frames = self.video_decoder.get_frames_at(frame_indices.tolist()).data
         # Since Cuda context cannot be forked we keep entire interpolation on CPU

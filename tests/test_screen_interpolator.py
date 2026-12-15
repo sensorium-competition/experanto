@@ -5,7 +5,14 @@ import cv2
 import numpy as np
 import pytest
 
-from experanto.interpolators import LUMA_WEIGHTS, Interpolator, ScreenInterpolator
+from experanto.interpolators import (
+    LUMA_WEIGHTS,
+    BlankTrial,
+    ImageTrial,
+    Interpolator,
+    ScreenInterpolator,
+    VideoTrial,
+)
 
 from .create_screen_data import SCREEN_ROOT, create_screen_data
 
@@ -202,50 +209,43 @@ def test_normalize_init(rescale):
             )
 
 
-# --- format_data -------------------------------------------------------------
+# --- format_data and get_frames -------------------------------------------------
 
 format_data = ScreenInterpolator.format_data
 
 
 @pytest.mark.parametrize(
-    "shape, has_time_axis, number_channels, expected_shape",
+    "shape, number_channels, expected_shape",
     [
-        ((8, 12), False, 1, (1, 8, 12, 1)),
-        ((8, 12), False, 3, (1, 8, 12, 3)),
-        ((8, 12, 3), False, 3, (1, 8, 12, 3)),
-        ((8, 12, 4), False, 3, (1, 8, 12, 3)),
-        ((5, 8, 12), True, 1, (5, 8, 12, 1)),
-        ((5, 8, 12, 3), True, 3, (5, 8, 12, 3)),
-        ((1, 8, 12), True, 3, (1, 8, 12, 3)),  # blank/invalid trial layout
-        # Layouts the former shape heuristic misread (last dim <= 4 or equal
-        # to number_channels was taken as channels):
-        ((1, 8, 3), True, 1, (1, 8, 3, 1)),  # blank trial with W == 3
-        ((8, 3), False, 3, (1, 8, 3, 3)),  # image with W == number_channels
+        ((5, 8, 12), 1, (5, 8, 12, 1)),
+        ((5, 8, 12), 3, (5, 8, 12, 3)),
+        ((5, 8, 12, 3), 3, (5, 8, 12, 3)),
+        ((5, 8, 12, 4), 3, (5, 8, 12, 3)),
+        # The former shape heuristic took a last dim <= 4 as channels:
+        ((1, 8, 3), 1, (1, 8, 3, 1)),  # e.g. a blank trial with W == 3
     ],
 )
-def test_format_data_layout(shape, has_time_axis, number_channels, expected_shape):
+def test_format_data_layout(shape, number_channels, expected_shape):
     data = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
-    assert format_data(data, has_time_axis, number_channels).shape == expected_shape
+    assert format_data(data, number_channels).shape == expected_shape
 
 
 def test_format_data_is_deterministic():
     data = np.random.default_rng(0).integers(0, 256, (4, 8, 12, 3), dtype=np.uint8)
-    a = format_data(data, True, 1)
-    b = format_data(data, True, 1)
-    np.testing.assert_array_equal(a, b)
+    np.testing.assert_array_equal(format_data(data, 1), format_data(data, 1))
 
 
 def test_format_data_stacked_gray_is_exact():
     gray = np.random.default_rng(0).integers(0, 256, (4, 8, 12), dtype=np.uint8)
     stacked = np.repeat(gray[..., np.newaxis], 3, axis=-1)
-    out = format_data(stacked, True, 1)
+    out = format_data(stacked, 1)
     assert out.dtype == np.uint8
     np.testing.assert_array_equal(out[..., 0], gray)
 
 
 def test_format_data_rgb_to_luma():
     rgb = np.random.default_rng(0).integers(0, 256, (4, 8, 12, 3), dtype=np.uint8)
-    out = format_data(rgb, True, 1)
+    out = format_data(rgb, 1)
     assert out.dtype == np.float32  # no truncation back to uint8
     reference = np.stack([cv2.cvtColor(f, cv2.COLOR_RGB2GRAY) for f in rgb])
     # cv2 rounds to uint8 (0.5) and uses 14-bit fixed-point coefficients
@@ -254,28 +254,65 @@ def test_format_data_rgb_to_luma():
 
 
 def test_format_data_rgba():
-    rng = np.random.default_rng(0)
-    rgba = rng.integers(0, 256, (8, 12, 4), dtype=np.uint8)
-    np.testing.assert_array_equal(format_data(rgba, False, 3)[0], rgba[..., :3])
+    rgba = np.random.default_rng(0).integers(0, 256, (2, 8, 12, 4), dtype=np.uint8)
+    np.testing.assert_array_equal(format_data(rgba, 3), rgba[..., :3])
     np.testing.assert_allclose(
-        format_data(rgba, False, 1)[0, ..., 0],
-        rgba[..., :3].astype(np.float32) @ LUMA_WEIGHTS,
+        format_data(rgba, 1)[..., 0], rgba[..., :3].astype(np.float32) @ LUMA_WEIGHTS
     )
 
 
 @pytest.mark.parametrize(
-    "shape, has_time_axis, number_channels",
+    "shape, number_channels",
     [
-        ((8, 12, 3), False, 2),  # 3 -> 2 channels
-        ((8, 12, 2), False, 3),  # 2 -> 3 channels
-        ((8, 12, 4), False, 2),  # 4 -> 2 channels
-        ((5, 8, 12, 3), False, 3),  # 4-D data from a single-frame trial
-        ((8, 12), True, 1),  # 2-D data from a trial with a time axis
+        ((2, 8, 12, 3), 2),  # 3 -> 2 channels
+        ((2, 8, 12, 2), 3),  # 2 -> 3 channels
+        ((2, 8, 12, 4), 2),  # 4 -> 2 channels
+        ((8, 12), 1),  # no time axis
+        ((1, 2, 8, 12, 3), 3),  # too many dimensions
     ],
 )
-def test_format_data_invalid(shape, has_time_axis, number_channels):
+def test_format_data_invalid(shape, number_channels):
     with pytest.raises(ValueError):
-        format_data(np.zeros(shape, dtype=np.float32), has_time_axis, number_channels)
+        format_data(np.zeros(shape, dtype=np.float32), number_channels)
+
+
+@pytest.mark.parametrize(
+    "trial_cls, stored_shape",
+    [
+        (ImageTrial, (8, 12)),
+        (ImageTrial, (8, 12, 3)),
+        (ImageTrial, (8, 3)),  # W == 3, misread as channels by the old heuristic
+        (VideoTrial, (6, 8, 12)),
+        (VideoTrial, (6, 8, 12, 3)),
+    ],
+)
+def test_get_frames(tmp_path, trial_cls, stored_shape):
+    data = np.arange(np.prod(stored_shape), dtype=np.float32).reshape(stored_shape)
+    path = tmp_path / "trial.npy"
+    np.save(path, data)
+    is_video = trial_cls is VideoTrial
+    meta = {
+        "modality": "video" if is_video else "image",
+        "image_size": list(stored_shape[1:3] if is_video else stored_shape[:2]),
+        "first_frame_idx": 0,
+        "num_frames": stored_shape[0] if is_video else 1,
+    }
+    trial = trial_cls(path, meta)
+    frame_indices = np.array([0, 2, 2, 5]) if is_video else np.zeros(3, dtype=int)
+
+    frames = trial.get_frames(frame_indices)
+
+    single = data[np.newaxis] if not is_video else data
+    np.testing.assert_array_equal(frames, single[frame_indices])
+
+
+def test_get_frames_blank_trial():
+    trial = BlankTrial(
+        "unused", {"image_size": [8, 3], "first_frame_idx": 0, "interleave_value": 7}
+    )
+    frames = trial.get_frames(np.zeros(4, dtype=int))
+    assert frames.shape == (4, 8, 3)
+    assert (frames == 7).all()
 
 
 # --- torchcodec is optional ----------------------------------------------------
