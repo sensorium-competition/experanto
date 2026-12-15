@@ -30,7 +30,10 @@ Interpolators
    experanto.interpolators.SpikeInterpolator
    experanto.interpolators.ScreenTrial
    experanto.interpolators.ImageTrial
+   experanto.interpolators.EncodedImageTrial
    experanto.interpolators.VideoTrial
+   experanto.interpolators.EncodedVideoTrial
+   experanto.interpolators.VideoDecoderPool
    experanto.interpolators.BlankTrial
    experanto.interpolators.InvalidTrial
 

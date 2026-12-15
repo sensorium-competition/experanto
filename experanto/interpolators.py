@@ -1157,6 +1157,9 @@ class ImageTrial(ScreenTrial):
 
 
 class EncodedImageTrial(ScreenTrial):
+    """Trial containing a single image stored as ``.png`` or ``.jpg``, read with
+    OpenCV as RGB."""
+
     has_time_axis = False
 
     def __init__(
@@ -1204,6 +1207,12 @@ class VideoTrial(ScreenTrial):
 
 
 class EncodedVideoTrial(ScreenTrial):
+    """Trial containing a video stored as ``.mp4``, ``.avi`` or ``.mov``.
+
+    Only the requested frames are decoded (unless ``cache_data`` is set), with a
+    decoder from the interpolator's :class:`VideoDecoderPool`.
+    """
+
     def __init__(
         self,
         data_file_name: str | Path,

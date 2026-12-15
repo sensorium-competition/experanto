@@ -150,8 +150,6 @@ class ChunkDataset(Dataset):
           sample_stride: 4
           include_blanks: false
           transforms:
-            ToTensor:
-              _target_: torchvision.transforms.ToTensor
             Normalize:
               _target_: torchvision.transforms.Normalize
               mean: 80.0
