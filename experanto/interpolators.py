@@ -44,6 +44,64 @@ def _import_torchcodec():
     return torchcodec.decoders
 
 
+class VideoDecoderPool:
+    """Per-process cache of torchcodec decoders, one per video file.
+
+    A decoder holds an open file handle and FFmpeg state that must not cross a
+    process boundary: forked DataLoader workers would share the parent's file
+    offset and corrupt each other's reads, and a pickled decoder (spawn,
+    forkserver) is unusable. Decoders are therefore created lazily in the
+    process that uses them, decoders inherited through fork are discarded, and
+    pickling drops them. Within a process, trials of the same file share one
+    decoder.
+    """
+
+    def __init__(self, device: str = "cpu", num_threads: int = 1) -> None:
+        self.device = device
+        self.num_threads = num_threads
+        self._decoders: dict[str, VideoDecoder] = {}
+        self._pid = os.getpid()
+
+    def get(self, path: str | Path) -> VideoDecoder:
+        if self._pid != os.getpid():  # inherited through fork
+            self._decoders = {}
+            self._pid = os.getpid()
+        key = str(path)
+        decoder = self._decoders.get(key)
+        if decoder is None:
+            decoder = self._decoders[key] = self._create(key)
+        return decoder
+
+    def _create(self, path: str) -> VideoDecoder:
+        decoders = _import_torchcodec()
+
+        def make_decoder():
+            return decoders.VideoDecoder(
+                path,
+                num_ffmpeg_threads=self.num_threads,
+                device=self.device,
+                dimension_order="NHWC",  # decoded frames are (T, H, W, C), RGB
+            )
+
+        if self.device == "cuda":
+            # the beta CUDA backend is recommended for performance in the torchcodec docs
+            with decoders.set_cuda_backend("beta"):
+                return make_decoder()
+        return make_decoder()
+
+    def clear(self) -> None:
+        self._decoders = {}
+
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state["_decoders"] = {}
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self._pid = os.getpid()
+
+
 # ITU-R BT.601 luma weights for RGB -> grayscale (same as cv2)
 LUMA_WEIGHTS = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
@@ -542,8 +600,26 @@ class ScreenInterpolator(Interpolator):
         If True, normalizes frames using stored mean/std statistics.
     use_stimuli_names : bool, default=False
         If True, uses ``stimulus_name`` from metadata to locate data files instead of trial keys.
+    number_channels : int, default=1
+        Channels of the output frames. Single-channel data is repeated, RGB(A)
+        data is converted to luma for ``number_channels=1``.
+    device : str, default="cpu"
+        Device for decoding encoded video (``"cpu"`` or ``"cuda"``). Frames are
+        returned as numpy arrays on the CPU either way. With ``"cuda"``, decode
+        in the main process (``num_workers=0``): each DataLoader worker would
+        need its own CUDA context.
+    number_threads_decoding : int, default=1
+        FFmpeg threads per video decoder.
     **kwargs
         Additional keyword arguments (ignored).
+
+    Notes
+    -----
+    Encoded video is decoded with torchcodec (``pip install experanto[video]``).
+    Decoders are created lazily, once per process and video file, so the
+    interpolator can be used in DataLoader workers with any start method
+    (see ``VideoDecoderPool``). Use ``persistent_workers=True`` to keep them
+    open across epochs.
 
     Attributes
     ----------
@@ -583,6 +659,7 @@ class ScreenInterpolator(Interpolator):
         self.number_channels = number_channels
         self.device = device
         self.number_threads_decoding = number_threads_decoding
+        self._decoder_pool = VideoDecoderPool(device, number_threads_decoding)
         self._parse_trials()
 
         # create mapping from image index to file index
@@ -674,9 +751,6 @@ class ScreenInterpolator(Interpolator):
         self.trials = []
         metadatas, keys = self.read_combined_meta()
 
-        # 1. Create a dictionary to cache shared decoders
-        shared_decoders = {}
-
         for key, metadata in zip(keys, metadatas, strict=True):
             file_format = metadata.get("file_format", ".npy")
 
@@ -691,49 +765,26 @@ class ScreenInterpolator(Interpolator):
             else:
                 data_file_name = self.root_folder / "data" / f"{key}{file_format}"
 
-            # 2. Logic to handle shared video decoders
-            decoder_to_use = None
             if file_format in VIDEO_FILE_FORMATS:
-                if data_file_name not in shared_decoders:
-                    # Initialize the decoder only once per unique file
-                    shared_decoders[data_file_name] = self._initialize_decoder(
-                        data_file_name
-                    )
-
-                decoder_to_use = shared_decoders[data_file_name]
-
+                # Decoders are created lazily per process (see VideoDecoderPool);
+                # fail fast here on what would otherwise only surface later.
+                _import_torchcodec()
+                if not data_file_name.exists():
+                    raise FileNotFoundError(f"Video file not found: {data_file_name}")
             elif file_format not in [".npy", ".jpg", ".png"]:
                 raise ValueError(
                     f"Unsupported file format: {file_format} for file: {data_file_name}"
                 )
 
-            # 3. Pass the shared decoder into the trial creation
             self.trials.append(
                 ScreenTrial.create(
                     data_file_name,
                     metadata,
                     cache_data=self.cache_data,
                     encoded=metadata.get("encoded"),
-                    shared_decoder=decoder_to_use,
+                    decoder_pool=self._decoder_pool,
                 )
             )
-
-    def _initialize_decoder(self, data_file_name: str | Path) -> VideoDecoder:
-        decoders = _import_torchcodec()
-
-        def make_decoder():
-            return decoders.VideoDecoder(
-                str(data_file_name),
-                num_ffmpeg_threads=self.number_threads_decoding,
-                device=self.device,
-                dimension_order="NHWC",  # decoded frames are (T, H, W, C), RGB
-            )
-
-        if self.device == "cuda":
-            # the beta CUDA backend is recommended for performance in the torchcodec docs
-            with decoders.set_cuda_backend("beta"):
-                return make_decoder()
-        return make_decoder()
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
@@ -857,6 +908,9 @@ class ScreenInterpolator(Interpolator):
 
     def close(self) -> None:
         super().close()
+
+        if hasattr(self, "_decoder_pool"):
+            self._decoder_pool.clear()
 
         if hasattr(self, "trials"):
             for trial in self.trials:
@@ -1031,7 +1085,7 @@ class ScreenTrial:
         meta_data: dict,
         cache_data: bool = False,
         encoded: bool = False,
-        shared_decoder: VideoDecoder | None = None,
+        decoder_pool: VideoDecoderPool | None = None,
     ) -> ScreenTrial:
         modality = meta_data.get("modality")
         assert modality is not None
@@ -1043,14 +1097,13 @@ class ScreenTrial:
         assert class_name in globals(), f"Unknown modality: {modality}"
         cls = globals()[class_name]
 
-        # Pass shared_decoder only for EncodedVideoTrials
-        # EncodedImageTrials do not require a decoder since they are single-frame and can be loaded with cv2.imread
+        # Only EncodedVideoTrials need decoders; encoded images are read with cv2
         if cls is EncodedVideoTrial:
-            assert shared_decoder is not None
+            assert decoder_pool is not None, "EncodedVideoTrial needs a decoder_pool"
             return cls(
                 data_file_name,
                 meta_data,
-                shared_decoder=shared_decoder,
+                decoder_pool=decoder_pool,
                 cache_data=cache_data,
             )
         else:
@@ -1155,14 +1208,11 @@ class EncodedVideoTrial(ScreenTrial):
         self,
         data_file_name: str | Path,
         meta_data,
-        shared_decoder: VideoDecoder,
+        decoder_pool: VideoDecoderPool,
         cache_data: bool = False,
     ) -> None:
-        self.video_decoder = shared_decoder
-        if self.video_decoder is None:
-            raise ValueError(
-                "EncodedVideoTrial requires a shared_decoder to be provided."
-            )
+        # set before super().__init__, which decodes the video if cache_data
+        self._decoder_pool = decoder_pool
 
         super().__init__(
             data_file_name,
@@ -1184,8 +1234,9 @@ class EncodedVideoTrial(ScreenTrial):
         return self._decode(frame_indices)
 
     def _decode(self, frame_indices: np.ndarray) -> np.ndarray:
-        # (T, H, W, C), RGB, on the decoder's device (see _initialize_decoder)
-        frames = self.video_decoder.get_frames_at(frame_indices.tolist()).data
+        decoder = self._decoder_pool.get(self.data_file_name)
+        # (T, H, W, C), RGB, on the decoder's device (see VideoDecoderPool)
+        frames = decoder.get_frames_at(frame_indices.tolist()).data
         # Since Cuda context cannot be forked we keep entire interpolation on CPU
         return frames.cpu().numpy()
 

@@ -1,9 +1,12 @@
+import pickle
 import subprocess
 import sys
 
 import cv2
 import numpy as np
 import pytest
+import torch
+from torch.utils.data import DataLoader, Dataset
 
 from experanto.interpolators import (
     LUMA_WEIGHTS,
@@ -347,3 +350,80 @@ def test_encoded_video_without_torchcodec_raises(without_torchcodec):
     with create_screen_data(storage="lossless") as _:
         with pytest.raises(ImportError, match=r"experanto\[video\]"):
             Interpolator.create(SCREEN_ROOT)
+
+
+# --- video decoding in DataLoader workers ----------------------------------------
+
+
+class _RandomWindows(Dataset):
+    """Random windows of consecutive frames; module-level so spawn can pickle it."""
+
+    def __init__(self, interp, timestamps, fps, window=8, n_items=48):
+        self.interp, self.timestamps, self.fps, self.window = (
+            interp,
+            timestamps,
+            fps,
+            window,
+        )
+        rng = np.random.default_rng(0)
+        self.starts = rng.integers(0, len(timestamps) - window, n_items)
+
+    def __len__(self):
+        return len(self.starts)
+
+    def __getitem__(self, k):
+        idx = np.arange(self.starts[k], self.starts[k] + self.window)
+        frames = self.interp.interpolate(self.timestamps[idx] + 0.4 / self.fps)
+        return torch.from_numpy(frames), torch.from_numpy(idx)
+
+
+@pytest.mark.parametrize("context", ["fork", "spawn", "forkserver"])
+def test_video_decoding_in_dataloader_workers(context):
+    """Workers must not share decoders (shared file offsets corrupt reads, and
+    pickled decoders are unusable); every frame must match the source exactly."""
+    fps = 30.0
+    with create_screen_data(
+        duration=300 / fps,
+        frame_shape=(64, 96, 3),
+        fps=fps,
+        image_frame_count=0,
+        num_videos=4,
+        storage="lossless",
+    ) as (timestamps, frames):
+        interp = Interpolator.create(SCREEN_ROOT, number_channels=3)
+        # Decode in the parent first, so it holds open decoders when workers start
+        interp.interpolate(timestamps[::7] + 0.4 / fps)
+
+        loader = DataLoader(
+            _RandomWindows(interp, timestamps, fps),
+            batch_size=4,
+            num_workers=2,
+            multiprocessing_context=context,
+        )
+        for batch, idx in loader:
+            expected = _to_tchw(frames[idx.numpy().ravel()], 3).reshape(batch.shape)
+            np.testing.assert_array_equal(batch.numpy(), expected)
+
+
+def test_decoder_pool_drops_decoders_when_pickled():
+    with create_screen_data(storage="lossless") as (timestamps, frames):
+        interp = Interpolator.create(SCREEN_ROOT)
+        times = timestamps[:-1] + 0.04
+        expected = interp.interpolate(times)
+        assert interp._decoder_pool._decoders, "decoders are created on first use"
+
+        clone = pickle.loads(pickle.dumps(interp))
+
+        assert not clone._decoder_pool._decoders
+        np.testing.assert_array_equal(clone.interpolate(times), expected)
+
+
+def test_decoder_pool_replaces_decoders_inherited_through_fork():
+    with create_screen_data(storage="lossless"):
+        pool = Interpolator.create(SCREEN_ROOT)._decoder_pool
+        path = SCREEN_ROOT / "data" / "00010.mp4"
+        parent_decoder = pool.get(path)
+        assert pool.get(path) is parent_decoder  # cached within a process
+
+        pool._pid = -1  # as seen from a forked child
+        assert pool.get(path) is not parent_decoder
