@@ -40,6 +40,26 @@ A typical experiment follows this structured hierarchy:
       │   │   ├── std.npy
       ├── behaviors/ (similar structure to responses)
 
+Screen timing
+-------------
+Each entry in ``screen/timestamps.npy`` gives the time a frame first appeared.
+Set ``end_time`` in ``screen/meta.yml`` to the time the last frame was taken
+down, in seconds on the same clock. For example, if the last frame appeared
+at 1.5 seconds and stayed on screen for 0.5 seconds, use the following metadata.
+
+.. code-block:: yaml
+
+    modality: screen
+    end_time: 2.0
+
+Direct interpolation includes the exact end time. ``ChunkDataset`` samples
+strictly before the end of its valid range.
+
+If ``end_time`` is missing, Experanto warns and adds the median spacing between
+consecutive timestamps to the last timestamp. A single frame has no such
+spacing, so Experanto uses ``1 / frame_rate`` seconds if a positive frame rate
+is available. Otherwise, only the frame's onset is valid.
+
 Generating sample data
 ----------------------
 A sample dataset for testing can be generated using the **allen_exporter** library, which provides neurological experiment data on mice in the **Experanto** format.

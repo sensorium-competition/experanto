@@ -307,7 +307,7 @@ class ChunkDataset(Dataset):
         self._trials = list(screen.trials)
         start_idx = np.array([t.first_frame_idx for t in self._trials])
         self._start_times = screen.timestamps[start_idx]
-        self._end_times = np.append(screen.timestamps[start_idx[1:]], np.inf)
+        self._end_times = np.append(self._start_times[1:], screen.end_time)
         self.meta_conditions = {}
         for k in ["modality", "valid_trial", "tier"]:
             self.meta_conditions[k] = [
