@@ -514,7 +514,10 @@ class ScreenInterpolator(Interpolator):
     Attributes
     ----------
     timestamps : numpy.ndarray
-        Array of frame timestamps.
+        Times when each frame first appeared, in seconds.
+    end_time : float
+        Time when the last frame was taken down, from ``meta.yml``. If omitted,
+        the last frame is assumed to last one median frame interval.
     trials : list of ScreenTrial
         List of trial objects containing frame data.
 
@@ -538,7 +541,7 @@ class ScreenInterpolator(Interpolator):
         super().__init__(root_folder)
         self.timestamps = np.load(self.root_folder / "timestamps.npy")
         self.start_time = self.timestamps[0]
-        self.end_time = self.timestamps[-1]
+        self.end_time = self._get_end_time()
         self.valid_interval = TimeInterval(self.start_time, self.end_time)
         self.rescale = rescale
         self.cache_data = cache_data  # Store the cache preference
@@ -562,6 +565,49 @@ class ScreenInterpolator(Interpolator):
         self.normalize = normalize
         if self.normalize:
             self.normalize_init()
+
+    def _get_end_time(self) -> float:
+        """Resolve the end of the final frame from metadata or frame timing."""
+        try:
+            meta = self.load_meta() or {}
+        except FileNotFoundError:
+            # Direct construction also supports older screen folders without meta.yml.
+            meta = {}
+        last_onset = float(self.timestamps[-1])
+        if meta.get("end_time") is not None:
+            end_time = float(meta["end_time"])
+            if not np.isfinite(end_time) or end_time < last_onset:
+                raise ValueError(
+                    "Screen end_time must be finite and at or after the last frame onset."
+                )
+            return end_time
+
+        if len(self.timestamps) > 1:
+            duration = float(np.median(np.diff(self.timestamps)))
+            source = "the median frame interval"
+        else:
+            frame_rate = meta.get("frame_rate")
+            if (
+                not isinstance(frame_rate, (int, float))
+                or not np.isfinite(frame_rate)
+                or frame_rate <= 0
+            ):
+                warnings.warn(
+                    "Cannot estimate screen end_time for a single frame without a "
+                    "positive frame_rate. Only the frame onset is valid.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+                return last_onset
+            duration = 1.0 / frame_rate
+            source = "frame_rate"
+
+        warnings.warn(
+            f"Screen end_time missing from meta.yml. Estimating it using {source}.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return last_onset + duration
 
     def normalize_init(self):
         self.mean = np.load(self.root_folder / "meta/means.npy")

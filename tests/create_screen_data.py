@@ -10,18 +10,24 @@ SCREEN_ROOT = Path("tests/screen_data")
 
 @contextmanager
 def create_screen_data(
-    duration=10.0, frame_shape=(32, 32), fps=10.0, image_frame_count=10, num_videos=1
+    duration=10.0,
+    frame_shape=(32, 32),
+    fps=10.0,
+    image_frame_count=10,
+    num_videos=1,
+    screen_root=SCREEN_ROOT,
+    metadata=None,
 ):
-
+    screen_root.mkdir(parents=True)
     try:
-        data_dir = SCREEN_ROOT / "data"
-        meta_dir = SCREEN_ROOT / "meta"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        meta_dir.mkdir(parents=True, exist_ok=True)
+        data_dir = screen_root / "data"
+        meta_dir = screen_root / "meta"
+        data_dir.mkdir()
+        meta_dir.mkdir()
 
         n_frames = int(np.floor(duration * fps))
         timestamps = np.linspace(0.0, duration, n_frames, endpoint=False)
-        np.save(SCREEN_ROOT / "timestamps.npy", timestamps)
+        np.save(screen_root / "timestamps.npy", timestamps)
 
         frames = np.random.rand(n_frames, *frame_shape).astype(np.float32)
 
@@ -64,16 +70,12 @@ def create_screen_data(
                         f,
                     )
 
-        with open(SCREEN_ROOT / "meta.yml", "w") as f:
-            yaml.safe_dump(
-                {
-                    "modality": "screen",
-                    "frame_rate": fps,
-                },
-                f,
-            )
+        if metadata is None:
+            metadata = {"frame_rate": fps, "end_time": duration}
+        with open(screen_root / "meta.yml", "w") as f:
+            yaml.safe_dump({"modality": "screen", **metadata}, f)
 
         yield timestamps
 
     finally:
-        shutil.rmtree(SCREEN_ROOT)
+        shutil.rmtree(screen_root)
