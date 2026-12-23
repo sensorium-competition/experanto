@@ -27,6 +27,10 @@ def get_multisession_dataloader(
     a :class:`LongCycler` that yields ``(session_key, batch)`` pairs.
     The cycler continues until the longest session is exhausted.
 
+    The session key of each path is the ``data_key`` of its dataset, as in
+    :func:`get_multisession_concat_dataloader`. It is read from the session's
+    ``meta.json``, see :meth:`ChunkDataset.get_data_key_from_root_folder`.
+
     Parameters
     ----------
     paths : list of str
@@ -47,6 +51,11 @@ def get_multisession_dataloader(
     LongCycler
         A dataloader-like object that yields ``(session_key, batch)`` tuples.
         Iterates until the longest session is exhausted.
+
+    Raises
+    ------
+    ValueError
+        If two paths have the same data key.
 
     See Also
     --------
@@ -72,15 +81,14 @@ def get_multisession_dataloader(
 
     assert configs is not None
     dataloaders = {}
-    for i, (path, cfg) in enumerate(zip(paths, configs, strict=True)):
-        # TODO use saved meta dict to find data key
-        if "dynamic" in path:
-            dataset_name = path.split("dynamic")[1].split("-Video")[0]
-        elif "_gaze" in path:
-            dataset_name = path.split("_gaze")[0].split("datasets/")[1]
-        else:
-            dataset_name = f"session_{i}"
+    for path, cfg in zip(paths, configs, strict=True):
         dataset = ChunkDataset(path, **cfg["dataset"])
+        dataset_name = dataset.data_key
+        if dataset_name in dataloaders:
+            raise ValueError(
+                f"Data key {dataset_name!r} of {path!r} is already used by another "
+                "session. Set a unique 'data_key' in each session's meta.json."
+            )
         dataloaders[dataset_name] = MultiEpochsDataLoader(
             dataset,
             **cfg["dataloader"],

@@ -13,6 +13,10 @@ internal dictionary of :class:`~experanto.utils.MultiEpochsDataLoader` objects
 (one per session) and yields ``(session_key, batch)`` pairs on each iteration,
 cycling until the longest session is exhausted.
 
+The ``session_key`` of a session is the ``data_key`` from its ``meta.json``
+(built from ``scan_key`` if there is no ``data_key``). Otherwise it is derived
+from the session folder name. Each session must have a different key.
+
 Example
 -------
 
